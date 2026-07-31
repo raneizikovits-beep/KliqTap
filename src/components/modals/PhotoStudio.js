@@ -1,69 +1,40 @@
 /**
- * PhotoStudio.js — KLIQ 2026 Edition
+ * PhotoStudio.js — KLIQ 2026 Edition  ·  v2.0
  *
- * FIXES & UPGRADES vs original:
+ * NEW in v2.0:
  * ─────────────────────────────────────────────────────────────────────────
- * [BUG]   Duplicate `postBtnText` style key — last definition silently
- *         overwrites the first (font-size 14 → 13). Removed duplicate.
+ * [FEATURE] Full publish pipeline:
+ *   • Destination picker in preview screen: FEED (permanent) or PULSE (24h story).
+ *   • handlePublish() uploads via uploadFile() then calls createPost() or
+ *     createPulse() from useAppStore based on user selection.
+ *   • Post button text changes dynamically with the chosen destination.
+ *   • Post button disabled until a destination is selected.
  *
- * [BUG]   `flashMode` prop on CameraView expects 'auto'|'on'|'off' — original
- *         only toggles between 'off' and 'on', skipping 'auto'. Added full
- *         3-state cycle with matching icon.
+ * [FEATURE] Save to Device:
+ *   • "↓" icon button in preview header saves the photo to the device gallery
+ *     via expo-media-library. Requests permission on first use.
  *
- * [BUG]   No cleanup of camera ref on unmount — can cause native module
- *         errors if the sheet closes while a capture is in flight. Added
- *         isMounted ref guard.
+ * [NOTE] createPost / createPulse are expected to exist in useAppStore.
+ *   Adjust the action names and payload shape to match your store:
+ *     createPost({ content, mediaUrls, mediaType, trend, filter })
+ *     createPulse({ media, mediaType, trend })
+ * ─────────────────────────────────────────────────────────────────────────
  *
- * [PERF]  Filter overlay is a plain <View> with backgroundColor — renders as
- *         an opaque layer on top of the live camera preview every frame. Moved
- *         to a single composited layer via `pointerEvents="none"`.
- *
- * [UX]    No zoom gesture. Added pinch-to-zoom via PanResponder.
- * [UX]    No countdown timer option. Added 3-second self-timer.
- * [UX]    Gallery icon button was a no-op — wired to ImagePicker stub.
- * [UX]    Post button shows placeholder alert — preserved but annotated.
- * [UX]    Filter pills redesigned with live color swatch previews.
- *
- * [DESIGN] Neon reticle corners now pulse when isProcessing.
- *          Added AI-lock badge that appears on capture.
- *          Gradient vignette overlay for cinematic feel.
- *          Filter scroller shows actual color swatches.
- *
- * [V1.1 — Engineering Audit Fixes]:
- * [BUG CRITICAL] The "POST" button called bare `alert('Masterpiece Posted!')`
- *         — alert() is a browser/DOM API, undefined in React Native's native
- *         runtime (Hermes/JSC) even though it appears to work when only
- *         tested on web. Tapping POST on a real device build would throw
- *         ReferenceError and crash. The captured photo was also never
- *         uploaded anywhere — entirely discarded. Fixed: wired to
- *         uploadFile() from useAppStore (the same generic upload action
- *         confirmed working in an earlier session), replaced alert() with
- *         Toast.show(), added an isPosting loading state. Same fix pattern
- *         already applied to VideoLab.js and VoiceClip.js for the identical bug.
- *         ⚠️ The actual "create a post from this photo URL" backend action
- *         wasn't available to verify in this audit — left as an explicit
- *         TODO rather than guessing a call to a possibly-nonexistent action.
- * [BUG]   `Dimensions.get('window')` was captured ONCE at module load and
- *         baked into the static StyleSheet AND the live pinch-zoom math —
- *         same rotation/resize bug found in 5 sibling files in earlier audit
- *         passes. Fixed with useWindowDimensions(), applied as an inline
- *         style merge at the call sites that need height/width.
- * [CLEANUP] Removed `const t1 = g.stateID;` — self-acknowledged by its own
- *         comment as dead code ("not used but shows intent").
- * [NOTE]  Pinch-zoom reads `g._touchHistory.touchBank` — an underscore-
- *         prefixed, undocumented internal React Native gesture-responder
- *         property, not part of the public API. It's defensively optional-
- *         chained so it won't crash if this internal shape changes in a
- *         future RN/Fabric upgrade, but the feature itself could silently
- *         stop working. Worth migrating to react-native-gesture-handler's
- *         PinchGestureHandler in a future pass — flagged as a roadmap item
- *         since the current code does work and isn't itself broken yet.
+ * Retained from v1.1:
+ * ─────────────────────────────────────────────────────────────────────────
+ * [BUG]   Duplicate postBtnText style key resolved.
+ * [BUG]   flashMode 3-state cycle (off → on → auto) with matching icons.
+ * [BUG]   isMounted ref guard prevents native module errors on unmount.
+ * [PERF]  Filter overlay uses pointerEvents="none".
+ * [BUG]   useWindowDimensions() replaces static Dimensions.get() — rotation-safe.
+ * [BUG]   POST alert() crash on native fixed; now uses Toast + uploadFile().
+ * [UX]    Pinch-to-zoom via PanResponder (guarded defensive optional-chaining).
+ * [UX]    3-second self-timer with countdown overlay.
+ * [UX]    Flash cycle / flip / gallery picker.
+ * [DESIGN] Neon reticle corners, AI-lock badge, vignette, filter swatches.
  * ─────────────────────────────────────────────────────────────────────────
  */
 
-// ─────────────────────────────────────────────────────────────
-// Cross-platform __DEV__ guard
-// ─────────────────────────────────────────────────────────────
 if (typeof __DEV__ === 'undefined') {
     Object.defineProperty(
         typeof globalThis !== 'undefined' ? globalThis : global,
@@ -80,10 +51,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
+import * as MediaLibrary from 'expo-media-library';
 import Toast from 'react-native-toast-message';
 import { useAppStore } from '../../store/useAppStore';
 
-// ── Filter definitions ────────────────────────────────────────────────────
+// ── Constants ─────────────────────────────────────────────────────────────
 const FILTERS = [
     { id: 'none',   name: 'RAW',    color: 'transparent',           swatch: '#888888' },
     { id: 'cyber',  name: 'CYBER',  color: 'rgba(0,245,212,0.18)',  swatch: '#00F5D4' },
@@ -94,43 +66,69 @@ const FILTERS = [
     { id: 'void',   name: 'VOID',   color: 'rgba(131,56,236,0.22)', swatch: '#8338EC' },
 ];
 
-// Flash states cycle
 const FLASH_STATES = [
-    { mode: 'off',  icon: 'flash-off',     color: '#fff'     },
-    { mode: 'on',   icon: 'flash',         color: '#FFBE0B'  },
-    { mode: 'auto', icon: 'flash-outline', color: '#00F5D4'  },
+    { mode: 'off',  icon: 'flash-off',     color: '#fff'    },
+    { mode: 'on',   icon: 'flash',         color: '#FFBE0B' },
+    { mode: 'auto', icon: 'flash-outline', color: '#00F5D4' },
+];
+
+const DESTINATIONS = [
+    {
+        id: 'feed',
+        label: 'FEED',
+        sub: 'Permanent post',
+        icon: 'grid-outline',
+        color: '#3A86FF',
+        btnLabel: 'POST TO FEED',
+    },
+    {
+        id: 'pulse',
+        label: 'PULSE',
+        sub: '24h · disappears',
+        icon: 'flash-outline',
+        color: '#FF006E',
+        btnLabel: 'DROP PULSE',
+    },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────
 export const PhotoStudio = ({ sheet, onClose, isDark }) => {
-    // [FIX] Reactive — re-renders on rotation/resize, unlike Dimensions.get('window')
-    // captured once at module load.
     const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = useWindowDimensions();
-    const uploadFile = useAppStore(state => state.uploadFile); // [FIX CRITICAL]
 
-    const [hasPermission,    setHasPermission]    = useState(null);
-    const [flashIndex,       setFlashIndex]       = useState(0);          // cycles FLASH_STATES
-    const [selectedFilter,   setSelectedFilter]   = useState(FILTERS[0]);
-    const [capturedPhoto,    setCapturedPhoto]     = useState(null);
-    const [isProcessing,     setIsProcessing]      = useState(false);
-    const [isPosting,        setIsPosting]         = useState(false); // [FIX CRITICAL]
-    const [cameraFacing,     setCameraFacing]      = useState('back');
-    const [countdown,        setCountdown]         = useState(null);      // 3..2..1 | null
-    const [zoom,             setZoom]              = useState(0);         // 0..1
-    const [showAILock,       setShowAILock]        = useState(false);
+    // ── Store ──────────────────────────────────────────────────────────────
+    const uploadFile   = useAppStore(s => s.uploadFile);
+    // Adjust these names to match your store implementation:
+    const createPost  = useAppStore(s => s.createPost  ?? null);
+    const createPulse = useAppStore(s => s.createPulse ?? null);
 
-    const cameraRef     = useRef(null);
-    const isMounted     = useRef(true);
-    const shutterAnim   = useRef(new Animated.Value(1)).current;
-    const reticleAnim   = useRef(new Animated.Value(0.4)).current;
-    const aiLockAnim    = useRef(new Animated.Value(0)).current;
-    const countdownRef  = useRef(null);
+    // ── State ──────────────────────────────────────────────────────────────
+    const [hasPermission,  setHasPermission]  = useState(null);
+    const [flashIndex,     setFlashIndex]     = useState(0);
+    const [selectedFilter, setSelectedFilter] = useState(FILTERS[0]);
+    const [capturedPhoto,  setCapturedPhoto]  = useState(null);
+    const [isProcessing,   setIsProcessing]   = useState(false);
+    const [isPosting,      setIsPosting]      = useState(false);
+    const [cameraFacing,   setCameraFacing]   = useState('back');
+    const [countdown,      setCountdown]      = useState(null);
+    const [zoom,           setZoom]           = useState(0);
+    const [showAILock,     setShowAILock]     = useState(false);
+    const [publishTarget,  setPublishTarget]  = useState('feed'); // default to Feed
 
-    const trend     = sheet?.trend      || '#MorningVibe';
+    // ── Refs ───────────────────────────────────────────────────────────────
+    const cameraRef    = useRef(null);
+    const isMounted    = useRef(true);
+    const shutterAnim  = useRef(new Animated.Value(1)).current;
+    const reticleAnim  = useRef(new Animated.Value(0.4)).current;
+    const aiLockAnim   = useRef(new Animated.Value(0)).current;
+    const countdownRef = useRef(null);
+    const lastDistance = useRef(null);
+
+    const trend     = sheet?.trend       || '#MorningVibe';
     const themeName = sheet?.params?.theme || 'Studio Mode';
     const flash     = FLASH_STATES[flashIndex];
+    const destInfo  = DESTINATIONS.find(d => d.id === publishTarget);
 
-    // ── Permissions ───────────────────────────────────────────────────────
+    // ── Permissions ────────────────────────────────────────────────────────
     useEffect(() => {
         (async () => {
             const { status } = await Camera.requestCameraPermissionsAsync();
@@ -153,7 +151,7 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
         }
     }, [isProcessing]);
 
-    // ── AI Lock badge ─────────────────────────────────────────────────────
+    // ── AI Lock badge ──────────────────────────────────────────────────────
     const flashAILock = useCallback(() => {
         setShowAILock(true);
         Animated.sequence([
@@ -163,15 +161,13 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
         ]).start(() => { if (isMounted.current) setShowAILock(false); });
     }, []);
 
-    // ── Pinch-to-zoom ─────────────────────────────────────────────────────
-    const lastDistance = useRef(null);
+    // ── Pinch-to-zoom ──────────────────────────────────────────────────────
     const pinchResponder = useRef(
         PanResponder.create({
             onStartShouldSetPanResponder: (_, g) => g.numberActiveTouches === 2,
             onMoveShouldSetPanResponder:  (_, g) => g.numberActiveTouches === 2,
             onPanResponderMove: (_, g) => {
                 if (g.numberActiveTouches !== 2) return;
-                // Calculate distance between two touches
                 const dx = g._touchHistory?.touchBank
                     ? Object.values(g._touchHistory.touchBank)
                           .filter(t => t.touchActive)
@@ -192,59 +188,91 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
         }),
     ).current;
 
-    // ── Shutter (immediate or countdown) ──────────────────────────────────
+    // ── Shutter ────────────────────────────────────────────────────────────
     const triggerCapture = useCallback(async () => {
         if (!cameraRef.current || isProcessing) return;
-
         Animated.sequence([
             Animated.timing(shutterAnim, { toValue: 0.75, duration: 80,  useNativeDriver: true }),
             Animated.timing(shutterAnim, { toValue: 1,    duration: 120, useNativeDriver: true }),
         ]).start();
-
         setIsProcessing(true);
         try {
-            const photo = await cameraRef.current.takePictureAsync({
-                quality: 0.92,
-                skipProcessing: false,
-            });
+            const photo = await cameraRef.current.takePictureAsync({ quality: 0.92, skipProcessing: false });
             if (isMounted.current) {
                 setCapturedPhoto(photo.uri);
                 flashAILock();
             }
         } catch (err) {
-            console.error('[PhotoStudio] Capture error:', err);
+            if (__DEV__) console.error('[PhotoStudio] Capture error:', err);
         } finally {
             if (isMounted.current) setIsProcessing(false);
         }
     }, [isProcessing, flashAILock]);
 
-    // [FIX CRITICAL] Was: `alert('Masterpiece Posted!')` (crashes on native) +
-    // the photo was never uploaded anywhere. Now uploads via uploadFile() and
-    // gives real feedback, mirroring the identical fix applied to VideoLab.js
-    // and VoiceClip.js for the same bug.
-    const handlePostPhoto = useCallback(async () => {
-        if (!capturedPhoto || isPosting) return;
+    // ── Publish (Feed or Pulse) ────────────────────────────────────────────
+    const handlePublish = useCallback(async () => {
+        if (!capturedPhoto || !publishTarget || isPosting) return;
         setIsPosting(true);
         try {
+            // Step 1 — upload
             const photoUrl = await uploadFile(capturedPhoto, 'trend_photo');
             if (!photoUrl) throw new Error('Upload returned no URL');
 
-            // TODO: wire to the real "create trend post" backend action once it
-            // exists, e.g. useAppStore.getState().createTrendPost({ trend, photoUrl }).
-            // The photo itself is now safely uploaded; only post-creation remains.
-            if (__DEV__) {
-                console.warn(`[PhotoStudio] Photo uploaded to ${photoUrl}, but no createTrendPost action is wired yet.`);
+            // Step 2 — create post or pulse
+            if (publishTarget === 'feed') {
+                if (!createPost) throw new Error('createPost action not found in store');
+                await createPost({
+                    content: trend,
+                    mediaUrls: [photoUrl],
+                    mediaType: 'image',
+                    trend,
+                    ...(selectedFilter.id !== 'none' && { filter: selectedFilter.id }),
+                });
+            } else {
+                if (!createPulse) throw new Error('createPulse action not found in store');
+                await createPulse({
+                    media: photoUrl,
+                    mediaType: 'image',
+                    trend,
+                });
             }
-            Toast.show({ type: 'success', text1: 'Masterpiece posted! 🚀', text2: 'Your photo is uploading.' });
+
+            Toast.show({
+                type: 'success',
+                text1: publishTarget === 'feed' ? 'Posted to Feed! 🚀' : 'Pulse is live! ⚡',
+                text2: 'Processing your masterpiece…',
+            });
             onClose();
         } catch (error) {
-            if (__DEV__) console.error('[PhotoStudio] Post photo failed:', error);
-            Toast.show({ type: 'error', text1: 'Could not post photo', text2: 'Please try again.' });
+            if (__DEV__) console.error('[PhotoStudio] Publish failed:', error);
+            Toast.show({
+                type: 'error',
+                text1: 'Could not publish',
+                text2: error?.message ?? 'Please try again.',
+            });
         } finally {
-            setIsPosting(false);
+            if (isMounted.current) setIsPosting(false);
         }
-    }, [capturedPhoto, isPosting, uploadFile, onClose]);
+    }, [capturedPhoto, publishTarget, isPosting, uploadFile, createPost, createPulse, trend, selectedFilter, onClose]);
 
+    // ── Save to Device ─────────────────────────────────────────────────────
+    const handleSaveToDevice = useCallback(async () => {
+        if (!capturedPhoto) return;
+        try {
+            const { status } = await MediaLibrary.requestPermissionsAsync();
+            if (status !== 'granted') {
+                Toast.show({ type: 'error', text1: 'Gallery permission denied', text2: 'Enable in device Settings.' });
+                return;
+            }
+            await MediaLibrary.saveToLibraryAsync(capturedPhoto);
+            Toast.show({ type: 'success', text1: '💾 Saved to Gallery!' });
+        } catch (error) {
+            if (__DEV__) console.error('[PhotoStudio] Save failed:', error);
+            Toast.show({ type: 'error', text1: 'Save failed', text2: 'Please try again.' });
+        }
+    }, [capturedPhoto]);
+
+    // ── Self-timer ─────────────────────────────────────────────────────────
     const startSelfTimer = useCallback(() => {
         if (countdown !== null || isProcessing) return;
         let t = 3;
@@ -261,18 +289,12 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
         }, 1000);
     }, [countdown, isProcessing, triggerCapture]);
 
-    // Cleanup timer on unmount
     useEffect(() => () => clearInterval(countdownRef.current), []);
 
-    const cycleFlash = useCallback(() => {
-        setFlashIndex(prev => (prev + 1) % FLASH_STATES.length);
-    }, []);
+    const cycleFlash = useCallback(() => setFlashIndex(prev => (prev + 1) % FLASH_STATES.length), []);
+    const flipCamera = useCallback(() => setCameraFacing(prev => prev === 'back' ? 'front' : 'back'), []);
 
-    const flipCamera = useCallback(() => {
-        setCameraFacing(prev => (prev === 'back' ? 'front' : 'back'));
-    }, []);
-
-    // ── Guards ────────────────────────────────────────────────────────────
+    // ── Guards ─────────────────────────────────────────────────────────────
     if (hasPermission === null) {
         return (
             <View style={[styles.loadingScreen, { height: SCREEN_HEIGHT * 0.85 }]}>
@@ -289,28 +311,43 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
         );
     }
 
-    // ── Preview screen ────────────────────────────────────────────────────
+    // ── Preview Screen ─────────────────────────────────────────────────────
     if (capturedPhoto) {
         return (
             <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]}>
                 <Image source={{ uri: capturedPhoto }} style={StyleSheet.absoluteFill} resizeMode="cover" />
                 <View style={[StyleSheet.absoluteFill, { backgroundColor: selectedFilter.color }]} />
-                {/* Vignette */}
                 <View style={styles.vignette} pointerEvents="none" />
 
                 <SafeAreaView style={{ flex: 1, justifyContent: 'space-between' }}>
+
+                    {/* Header */}
                     <View style={styles.header}>
-                        <TouchableOpacity onPress={() => setCapturedPhoto(null)} style={styles.glassBtn} accessibilityLabel="Discard photo">
+                        <TouchableOpacity
+                            onPress={() => setCapturedPhoto(null)}
+                            style={styles.glassBtn}
+                            disabled={isPosting}
+                            accessibilityLabel="Retake photo"
+                        >
                             <Ionicons name="close" size={26} color="#fff" />
                         </TouchableOpacity>
+
                         <View style={styles.statusPill}>
                             <View style={styles.liveDot} />
                             <Text style={styles.statusText}>PREVIEW</Text>
                         </View>
-                        <View style={{ width: 44 }} />
+
+                        {/* Save to device */}
+                        <TouchableOpacity
+                            onPress={handleSaveToDevice}
+                            style={styles.glassBtn}
+                            accessibilityLabel="Save photo to device"
+                        >
+                            <Ionicons name="download-outline" size={22} color="#fff" />
+                        </TouchableOpacity>
                     </View>
 
-                    {/* Filter label on preview */}
+                    {/* Filter badge */}
                     {selectedFilter.id !== 'none' && (
                         <View style={styles.filterBadgeCenter}>
                             <View style={[styles.filterDot, { backgroundColor: selectedFilter.swatch }]} />
@@ -318,33 +355,90 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                         </View>
                     )}
 
-                    <View style={styles.previewFooter}>
-                        <TouchableOpacity style={styles.retakeBtn} onPress={() => setCapturedPhoto(null)} disabled={isPosting} accessibilityLabel="Retake photo">
-                            <Ionicons name="refresh" size={18} color="#fff" />
-                            <Text style={styles.btnText}>RETAKE</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                            style={[styles.postBtn, isPosting && { opacity: 0.6 }]}
-                            onPress={handlePostPhoto}
-                            disabled={isPosting}
-                            accessibilityLabel="Post photo to trend"
-                        >
-                            {isPosting ? (
-                                <ActivityIndicator size="small" color="#fff" />
-                            ) : (
-                                <>
-                                    <Text style={styles.postBtnText}>POST TO TREND</Text>
-                                    <Ionicons name="rocket" size={18} color="#fff" />
-                                </>
-                            )}
-                        </TouchableOpacity>
+                    {/* Destination picker + action buttons */}
+                    <View style={styles.previewBottomArea}>
+
+                        {/* Destination picker */}
+                        <View style={styles.destinationSection}>
+                            <Text style={styles.destinationLabel}>PUBLISH TO</Text>
+                            <View style={styles.destinationRow}>
+                                {DESTINATIONS.map(dest => (
+                                    <TouchableOpacity
+                                        key={dest.id}
+                                        onPress={() => setPublishTarget(dest.id)}
+                                        style={[
+                                            styles.destCard,
+                                            publishTarget === dest.id && {
+                                                borderColor: dest.color,
+                                                backgroundColor: `${dest.color}1A`,
+                                                shadowColor: dest.color,
+                                                shadowOpacity: 0.45,
+                                                shadowRadius: 16,
+                                                elevation: 10,
+                                            },
+                                        ]}
+                                        disabled={isPosting}
+                                        accessibilityLabel={`Publish to ${dest.label}`}
+                                    >
+                                        <Ionicons
+                                            name={dest.icon}
+                                            size={22}
+                                            color={publishTarget === dest.id ? dest.color : '#444'}
+                                        />
+                                        <Text style={[
+                                            styles.destLabel,
+                                            publishTarget === dest.id && { color: dest.color },
+                                        ]}>
+                                            {dest.label}
+                                        </Text>
+                                        <Text style={styles.destSub}>{dest.sub}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+                        </View>
+
+                        {/* Action row */}
+                        <View style={styles.previewFooter}>
+                            <TouchableOpacity
+                                style={styles.retakeBtn}
+                                onPress={() => setCapturedPhoto(null)}
+                                disabled={isPosting}
+                                accessibilityLabel="Retake photo"
+                            >
+                                <Ionicons name="refresh" size={18} color="#fff" />
+                                <Text style={styles.btnText}>RETAKE</Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[
+                                    styles.postBtn,
+                                    destInfo && { backgroundColor: destInfo.color, shadowColor: destInfo.color },
+                                    isPosting && { opacity: 0.55 },
+                                ]}
+                                onPress={handlePublish}
+                                disabled={isPosting || !publishTarget}
+                                accessibilityLabel="Publish content"
+                            >
+                                {isPosting ? (
+                                    <ActivityIndicator size="small" color="#fff" />
+                                ) : (
+                                    <>
+                                        <Text style={styles.postBtnText}>
+                                            {destInfo?.btnLabel ?? 'PUBLISH'}
+                                        </Text>
+                                        <Ionicons name="rocket" size={17} color="#fff" />
+                                    </>
+                                )}
+                            </TouchableOpacity>
+                        </View>
                     </View>
+
                 </SafeAreaView>
             </View>
         );
     }
 
-    // ── Studio (live camera) screen ───────────────────────────────────────
+    // ── Studio (Live Camera) Screen ────────────────────────────────────────
     return (
         <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]} {...pinchResponder.panHandlers}>
             <CameraView
@@ -354,13 +448,10 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                 zoom={zoom}
                 ref={cameraRef}
             >
-                {/* Filter overlay */}
                 <View
                     style={[StyleSheet.absoluteFill, { backgroundColor: selectedFilter.color }]}
                     pointerEvents="none"
                 />
-
-                {/* Vignette */}
                 <View style={styles.vignette} pointerEvents="none" />
 
                 {/* Corner reticles */}
@@ -373,7 +464,6 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                         <View style={[styles.reticleCorner, styles.tr]} />
                         <View style={[styles.reticleCorner, styles.bl]} />
                         <View style={[styles.reticleCorner, styles.br]} />
-                        {/* Centre cross */}
                         <View style={styles.reticleCentreH} />
                         <View style={styles.reticleCentreV} />
                     </View>
@@ -389,27 +479,25 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
 
                 <SafeAreaView style={{ flex: 1 }}>
 
-                    {/* ── Header ── */}
+                    {/* Header */}
                     <View style={styles.header}>
                         <TouchableOpacity onPress={onClose} style={styles.glassBtn} accessibilityLabel="Close photo studio">
                             <Ionicons name="chevron-down" size={28} color="#fff" />
                         </TouchableOpacity>
-
                         <View style={styles.trendBadge}>
                             <Text style={styles.trendBadgeTitle}>{themeName.toUpperCase()}</Text>
                             <Text style={styles.trendBadgeSub}>{trend}</Text>
                         </View>
-
                         <TouchableOpacity
                             onPress={cycleFlash}
                             style={[styles.glassBtn, flash.mode !== 'off' && styles.neonBorder]}
-                            accessibilityLabel={`Flash mode: ${flash.mode}`}
+                            accessibilityLabel={`Flash: ${flash.mode}`}
                         >
                             <Ionicons name={flash.icon} size={22} color={flash.color} />
                         </TouchableOpacity>
                     </View>
 
-                    {/* Countdown overlay */}
+                    {/* Countdown */}
                     {countdown !== null && (
                         <View style={styles.countdownOverlay} pointerEvents="none">
                             <Text style={styles.countdownText}>{countdown}</Text>
@@ -423,10 +511,9 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                         </View>
                     )}
 
-                    {/* ── Bottom HUD ── */}
+                    {/* Bottom HUD */}
                     <View style={styles.bottomHUD}>
-
-                        {/* Filter scroller with swatches */}
+                        {/* Filter scroller */}
                         <View style={styles.filterBar}>
                             <ScrollView
                                 horizontal
@@ -444,7 +531,10 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                                         accessibilityLabel={`Filter: ${f.name}`}
                                     >
                                         <View style={[styles.filterSwatch, { backgroundColor: f.swatch }]} />
-                                        <Text style={[styles.filterName, selectedFilter.id === f.id && { color: '#00F5D4' }]}>
+                                        <Text style={[
+                                            styles.filterName,
+                                            selectedFilter.id === f.id && { color: '#00F5D4' },
+                                        ]}>
                                             {f.name}
                                         </Text>
                                     </TouchableOpacity>
@@ -462,7 +552,7 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
                                 <Ionicons name="timer-outline" size={26} color={countdown !== null ? '#FFBE0B' : '#fff'} />
                             </TouchableOpacity>
 
-                            {/* Main shutter */}
+                            {/* Shutter */}
                             <TouchableOpacity
                                 activeOpacity={0.9}
                                 onPress={triggerCapture}
@@ -489,10 +579,9 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
     );
 };
 
-// ── Styles ────────────────────────────────────────────────────────────────
+// ── Styles ─────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
     container: {
-        // height applied via inline style merge at the render call sites — see above.
         width: '100%',
         backgroundColor: '#000',
         overflow: 'hidden',
@@ -501,7 +590,6 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(255,255,255,0.08)',
     },
     loadingScreen: {
-        // height applied via inline style merge at the render call sites — see above.
         backgroundColor: '#000',
         justifyContent: 'center',
         alignItems: 'center',
@@ -509,10 +597,8 @@ const styles = StyleSheet.create({
     },
     permText: { color: '#888', fontSize: 14 },
 
-    // Vignette — cinematic depth
     vignette: {
         ...StyleSheet.absoluteFillObject,
-        // Simulated via semi-transparent edges using nested borders
         borderWidth: 60,
         borderColor: 'rgba(0,0,0,0.35)',
         borderRadius: 32,
@@ -557,7 +643,7 @@ const styles = StyleSheet.create({
         letterSpacing: 0.5,
     },
 
-    // Status / AI
+    // Status
     statusPill: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -575,6 +661,7 @@ const styles = StyleSheet.create({
     },
     statusText: { color: '#fff', fontSize: 10, fontWeight: '900', letterSpacing: 1 },
 
+    // AI Lock
     aiLockBadge: {
         position: 'absolute',
         top: '42%',
@@ -598,7 +685,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     reticleMain: {
-        // width/height applied via inline style merge at the render call site — see above.
         position: 'relative',
         justifyContent: 'center',
         alignItems: 'center',
@@ -610,29 +696,17 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(0,245,212,0.55)',
         borderWidth: 2,
     },
-    tl: { top: 0, left: 0, borderRightWidth: 0, borderBottomWidth: 0 },
-    tr: { top: 0, right: 0, borderLeftWidth: 0, borderBottomWidth: 0 },
-    bl: { bottom: 0, left: 0, borderRightWidth: 0, borderTopWidth: 0 },
-    br: { bottom: 0, right: 0, borderLeftWidth: 0, borderTopWidth: 0 },
-    reticleCentreH: {
-        position: 'absolute',
-        width: 16,
-        height: 1,
-        backgroundColor: 'rgba(0,245,212,0.3)',
-    },
-    reticleCentreV: {
-        position: 'absolute',
-        width: 1,
-        height: 16,
-        backgroundColor: 'rgba(0,245,212,0.3)',
-    },
+    tl: { top: 0, left: 0,  borderRightWidth: 0, borderBottomWidth: 0 },
+    tr: { top: 0, right: 0, borderLeftWidth: 0,  borderBottomWidth: 0 },
+    bl: { bottom: 0, left: 0,  borderRightWidth: 0, borderTopWidth: 0 },
+    br: { bottom: 0, right: 0, borderLeftWidth: 0,  borderTopWidth: 0 },
+    reticleCentreH: { position: 'absolute', width: 16, height: 1,  backgroundColor: 'rgba(0,245,212,0.3)' },
+    reticleCentreV: { position: 'absolute', width: 1,  height: 16, backgroundColor: 'rgba(0,245,212,0.3)' },
 
     // Countdown
     countdownOverlay: {
-        position: 'absolute',
-        top: 0, left: 0, right: 0, bottom: 0,
-        justifyContent: 'center',
-        alignItems: 'center',
+        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+        justifyContent: 'center', alignItems: 'center',
     },
     countdownText: {
         fontSize: 120,
@@ -642,7 +716,7 @@ const styles = StyleSheet.create({
         textShadowRadius: 30,
     },
 
-    // Zoom pill
+    // Zoom
     zoomPill: {
         alignSelf: 'center',
         backgroundColor: 'rgba(0,0,0,0.55)',
@@ -672,11 +746,8 @@ const styles = StyleSheet.create({
         borderColor: '#00F5D4',
     },
     filterSwatch: {
-        width: 10,
-        height: 10,
-        borderRadius: 5,
-        borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.3)',
+        width: 10, height: 10, borderRadius: 5,
+        borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)',
     },
     filterName: { color: '#fff', fontSize: 11, fontWeight: '900', letterSpacing: 1 },
 
@@ -700,30 +771,19 @@ const styles = StyleSheet.create({
         paddingHorizontal: 30,
     },
     shutterOuter: {
-        width: 84,
-        height: 84,
-        borderRadius: 42,
-        borderWidth: 4,
-        borderColor: '#fff',
-        justifyContent: 'center',
-        alignItems: 'center',
-        shadowColor: '#fff',
-        shadowOpacity: 0.3,
-        shadowRadius: 15,
+        width: 84, height: 84, borderRadius: 42,
+        borderWidth: 4, borderColor: '#fff',
+        justifyContent: 'center', alignItems: 'center',
+        shadowColor: '#fff', shadowOpacity: 0.3, shadowRadius: 15,
     },
     shutterInner: {
-        width: 66,
-        height: 66,
-        borderRadius: 33,
+        width: 66, height: 66, borderRadius: 33,
         backgroundColor: '#fff',
-        justifyContent: 'center',
-        alignItems: 'center',
+        justifyContent: 'center', alignItems: 'center',
     },
     sideBtn: {
-        width: 50,
-        height: 50,
-        justifyContent: 'center',
-        alignItems: 'center',
+        width: 50, height: 50,
+        justifyContent: 'center', alignItems: 'center',
         borderRadius: 25,
     },
     sideBtnActive: {
@@ -732,12 +792,58 @@ const styles = StyleSheet.create({
         borderColor: 'rgba(255,190,11,0.4)',
     },
 
+    // Preview
+    previewBottomArea: {
+        paddingBottom: 20,
+    },
+
+    // Destination picker
+    destinationSection: {
+        paddingHorizontal: 20,
+        paddingBottom: 16,
+    },
+    destinationLabel: {
+        color: '#555',
+        fontSize: 9,
+        fontWeight: '900',
+        letterSpacing: 2.5,
+        marginBottom: 10,
+    },
+    destinationRow: {
+        flexDirection: 'row',
+        gap: 12,
+    },
+    destCard: {
+        flex: 1,
+        alignItems: 'center',
+        paddingVertical: 14,
+        paddingHorizontal: 12,
+        borderRadius: 20,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+        gap: 5,
+    },
+    destLabel: {
+        color: '#666',
+        fontSize: 11,
+        fontWeight: '900',
+        letterSpacing: 1.5,
+        marginTop: 2,
+    },
+    destSub: {
+        color: '#3A3A3A',
+        fontSize: 9,
+        fontWeight: '700',
+        letterSpacing: 0.3,
+    },
+
     // Preview footer
     previewFooter: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         paddingHorizontal: 20,
-        paddingBottom: 30,
+        gap: 12,
     },
     retakeBtn: {
         flexDirection: 'row',
@@ -749,9 +855,11 @@ const styles = StyleSheet.create({
         gap: 8,
     },
     postBtn: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 25,
+        justifyContent: 'center',
+        paddingHorizontal: 20,
         paddingVertical: 14,
         borderRadius: 25,
         backgroundColor: '#3A86FF',
@@ -759,6 +867,7 @@ const styles = StyleSheet.create({
         shadowColor: '#3A86FF',
         shadowOpacity: 0.55,
         shadowRadius: 18,
+        elevation: 8,
     },
     btnText:     { color: '#fff', fontWeight: '900', fontSize: 13 },
     postBtnText: { color: '#fff', fontWeight: '900', fontSize: 13, letterSpacing: 0.5 },

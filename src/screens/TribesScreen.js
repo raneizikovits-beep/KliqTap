@@ -6,7 +6,9 @@ import {
   View,
   Text,
   FlatList,
+  ScrollView,
   TouchableOpacity,
+  TextInput,
   Image,
   StyleSheet,
   RefreshControl,
@@ -16,6 +18,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Data from '../constants/data';
 import { useAppStore } from '../store/useAppStore';
+import { useScrollToTop } from '../hooks/useScrollToTop';
 
 // ─────────────────────────────────────────────
 // Constants
@@ -158,9 +161,17 @@ const CompactGroupCard = React.memo(({
       {/* Tribe info */}
       <View style={styles.compactContent}>
         <View style={styles.rowSpaceBetween}>
-          <Text style={[styles.compactTitle, { color: textColor }]} numberOfLines={1}>
-            {group.name}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>
+            <Text style={[styles.compactTitle, { color: textColor, flexShrink: 1 }]} numberOfLines={1}>
+              {group.name}
+            </Text>
+            {/* ⭐️ הצגת תגית המיקום אם קיימת ⭐️ */}
+            {group.location && (
+              <Text style={{ fontSize: 12, color: subTextColor, marginLeft: 6, fontWeight: '500' }} numberOfLines={1}>
+                • {group.location}
+              </Text>
+            )}
+          </View>
           {isOwner && (
             <Ionicons
               name="shield-checkmark"
@@ -242,6 +253,143 @@ const EmptyState = ({ isDark }) => (
 );
 
 // ─────────────────────────────────────────────
+// Barangay Strip — horizontal cards above Tribes
+// ─────────────────────────────────────────────
+
+/**
+ * A single Barangay card in the horizontal strip.
+ * Design: Philippine-blue accent, flag stripe, resident count.
+ */
+const BarangayCard = React.memo(({ group, onPress, onJoin, onLeave, isDark, isMember }) => {
+  const totalMembers = group.memberCount ?? group.member_count ?? 0;
+
+  return (
+    <TouchableOpacity
+      style={[barangayStyles.card, { backgroundColor: isDark ? '#0A1628' : '#fff' }]}
+      onPress={onPress}
+      activeOpacity={0.82}
+      accessibilityLabel={`Open barangay ${group.name}`}
+    >
+      {/* Left blue stripe — Philippine flag accent */}
+      <View style={barangayStyles.flagStripe} />
+
+      <View style={barangayStyles.cardInner}>
+        {/* Top row: emoji + name */}
+        <View style={barangayStyles.cardTopRow}>
+          <Text style={barangayStyles.cardEmoji}>🏘️</Text>
+          <Text
+            style={[barangayStyles.cardName, { color: isDark ? '#fff' : '#0D1B2E' }]}
+            numberOfLines={1}
+          >
+            {group.name}
+          </Text>
+        </View>
+
+        {/* Resident count */}
+        <Text style={[barangayStyles.cardMembers, { color: isDark ? '#777' : '#999' }]}>
+          {totalMembers} residents
+        </Text>
+
+        {/* Join / Joined button */}
+        <TouchableOpacity
+          style={[barangayStyles.joinBtn, isMember && barangayStyles.joinedBtn]}
+          onPress={isMember ? onLeave : onJoin}
+          activeOpacity={0.85}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+        >
+          <Text style={[barangayStyles.joinBtnText, isMember && barangayStyles.joinedBtnText]}>
+            {isMember ? '✓ Member' : 'Join'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </TouchableOpacity>
+  );
+});
+
+/**
+ * Horizontal strip rendered above the Tribes FlatList header.
+ * Always visible — shows an "empty" invite card when no barangays exist yet.
+ */
+const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }) => (
+  <View style={barangayStyles.stripContainer}>
+    {/* Section header row */}
+    <View style={barangayStyles.stripHeader}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text style={barangayStyles.stripFlag}>🇵🇭</Text>
+        <Text style={[barangayStyles.stripTitle, { color: isDark ? '#fff' : '#0D1B2E' }]}>
+          Barangay
+        </Text>
+        <View style={barangayStyles.newBadge}>
+          <Text style={barangayStyles.newBadgeText}>NEW</Text>
+        </View>
+      </View>
+      {/* Always visible — each user can create their own barangay */}
+      <TouchableOpacity
+        style={barangayStyles.createBtn}
+        onPress={onCreate}
+        activeOpacity={0.85}
+        accessibilityLabel="Create a new Barangay"
+      >
+        <Ionicons name="add" size={13} color="#fff" />
+        <Text style={barangayStyles.createBtnText}>Create</Text>
+      </TouchableOpacity>
+    </View>
+
+    {/* Cards */}
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={barangayStyles.scrollContent}
+    >
+      {barangays.length === 0 ? (
+        // Hero CTA banner — the button lives here, header is clean
+        <TouchableOpacity
+          style={[barangayStyles.emptyBanner, {
+            backgroundColor: isDark ? '#0A1628' : '#F0F5FF',
+            borderColor: isDark ? '#1A3A6E' : '#0038A8',
+          }]}
+          onPress={onCreate}
+          activeOpacity={0.88}
+        >
+          {/* Top row: icon + text */}
+          <View style={barangayStyles.emptyBannerTop}>
+            <Text style={barangayStyles.emptyBannerEmoji}>🏘️</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={[barangayStyles.emptyBannerTitle, { color: isDark ? '#fff' : '#0D1B2E' }]}>
+                No barangays yet
+              </Text>
+              <Text style={[barangayStyles.emptyBannerSub, { color: isDark ? '#6B7280' : '#9CA3AF' }]}>
+                Be the first to build your local community
+              </Text>
+            </View>
+          </View>
+
+          {/* Prominent CTA button inside banner */}
+          <View style={barangayStyles.emptyBannerBtn}>
+            <Text style={barangayStyles.emptyBannerBtnText}>🇵🇭  Establish a Barangay</Text>
+          </View>
+        </TouchableOpacity>
+      ) : (
+        barangays.map(group => (
+          <BarangayCard
+            key={String(group.id)}
+            group={group}
+            isDark={isDark}
+            isMember={!!group.isMember}
+            onPress={() => onPress(group)}
+            onJoin={() => onJoin(group)}
+            onLeave={() => onLeave(group)}
+          />
+        ))
+      )}
+    </ScrollView>
+
+    {/* Divider before Tribes */}
+    <View style={[barangayStyles.divider, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]} />
+  </View>
+);
+
+// ─────────────────────────────────────────────
 // Main Screen
 // ─────────────────────────────────────────────
 
@@ -260,7 +408,9 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
   } = useAppStore();
 
   const isDark = userSettings?.darkMode === true;
+  const { scrollProps, fab } = useScrollToTop({ isDark });
   const [refreshing, setRefreshing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Abort-safe ref — prevents setState on unmounted component
   const mountedRef = useRef(true);
@@ -356,9 +506,62 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     );
   }, [deleteGroup]);
 
+  // ─── Split + filter by search query ─────────────────────────────────
+  const { barangays, tribes } = useMemo(() => {
+    const safe = Array.isArray(groups) ? groups : [];
+    const q = searchQuery.trim().toLowerCase();
+    const match = (g) =>
+      !q ||
+      (g.name || '').toLowerCase().includes(q) ||
+      (g.description || '').toLowerCase().includes(q);
+    return {
+      barangays: safe.filter(g => g.category === 'BARANGAY' && match(g)),
+      tribes:    safe.filter(g => g.category !== 'BARANGAY'  && match(g)),
+    };
+  }, [groups, searchQuery]);
+
   // ─── Header component (stable — no anonymous fn) ────────────────────
   const ListHeader = useMemo(() => (
-    <View style={styles.groupHeaderWrapper}>
+    <View>
+      {/* ── Search bar — same style as Messages screen ── */}
+      <View style={[styles.searchBar, {
+        backgroundColor: isDark ? '#1C1C1E' : '#F2F2F7',
+        borderColor:     isDark ? '#333'    : 'transparent',
+      }]}>
+        <Ionicons name="search" size={16} color={isDark ? '#666' : '#999'} style={styles.searchIcon} />
+        <TextInput
+          style={[styles.searchInput, { color: isDark ? '#fff' : '#000' }]}
+          placeholder="Search groups & barangays…"
+          placeholderTextColor={isDark ? '#555' : '#aaa'}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
+          autoCorrect={false}
+          autoCapitalize="none"
+        />
+        {searchQuery.length > 0 && (
+          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Ionicons name="close-circle" size={16} color={isDark ? '#555' : '#bbb'} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* ── Barangay horizontal strip ── */}
+      <BarangayStrip
+        barangays={barangays}
+        isDark={isDark}
+        onPress={(group) => {
+          setGroupModalTab('posts');
+          setSecondSheet({ source: 'GroupDetails', group });
+        }}
+        onJoin={handleJoinGroup}
+        onLeave={handleLeaveGroup}
+        onCreate={() => setSecondSheet({ source: 'CreateGroup', defaultCategory: 'BARANGAY' })}
+      />
+
+      {/* ── Tribes section label + location chip ── */}
+      <View style={styles.groupHeaderWrapper}>
       <Text style={[styles.groupSectionTitle, { color: isDark ? '#666' : '#999' }]}>
         EXPLORE TRIBES
       </Text>
@@ -374,24 +577,15 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
         <Text style={styles.locationText}>{userLocation?.name || 'Global'}</Text>
       </TouchableOpacity>
     </View>
-  // isDark and userLocation.name are the only reactive values here
+    </View>
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [isDark, userLocation?.name, setSecondSheet]);
+  ), [isDark, userLocation?.name, setSecondSheet, barangays, handleJoinGroup, handleLeaveGroup, setGroupModalTab, searchQuery, setSearchQuery]);
 
   // ─── Empty component (stable) ─────────────
   const ListEmpty = useMemo(
     () => !isGroupsLoading ? <EmptyState isDark={isDark} /> : null,
     [isGroupsLoading, isDark]
   );
-
-  // ─── Loading overlay on first load ────────
-  if (isGroupsLoading && groups.length === 0) {
-    return (
-      <View style={[styles.loadingContainer, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
-        <ActivityIndicator size="large" color={Data.brand.blue} />
-      </View>
-    );
-  }
 
   // ─── renderItem (stable — all handlers are useCallback) ────────────
   const renderItem = useCallback(({ item }) => {
@@ -444,9 +638,16 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
         }}
       />
     );
-  // item-specific handlers are stable; isDark triggers re-memoisation on theme switch
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDark, user?.id, handleJoinGroup, handleLeaveGroup, handleDeleteGroup, setSecondSheet, setGroupModalTab]);
+
+  // ⭐️ מסך הטעינה ממוקם כאן בצורה תקינה - אחרי שה-Hook של renderItem הוגדר ⭐️
+  if (isGroupsLoading && groups.length === 0) {
+    return (
+      <View style={[styles.loadingContainer, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
+        <ActivityIndicator size="large" color={Data.brand.blue} />
+      </View>
+    );
+  }
 
   // ─────────────────────────────────────────────
   // Render
@@ -454,7 +655,8 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
   return (
     <View style={[styles.mainContainer, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
       <FlatList
-        data={groups}
+        {...scrollProps}
+        data={tribes}
         keyExtractor={(item) => String(item.id)}
         renderItem={renderItem}
         ListHeaderComponent={ListHeader}
@@ -467,17 +669,17 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
             tintColor={Data.brand.blue}
           />
         }
-        // Performance tuning
         removeClippedSubviews
         windowSize={7}
         maxToRenderPerBatch={8}
         initialNumToRender={10}
         getItemLayout={(_, index) => ({
-          length: 92,   // compactCard height: padding(12*2) + image(56) + margin(12)
+          length: 92,
           offset: 92 * index,
           index,
         })}
       />
+      {fab}
     </View>
   );
 }
@@ -492,6 +694,21 @@ const styles = StyleSheet.create({
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
 
   // ── Header ────────────────────────────────
+  // ── Search bar ─────────────────────────────
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 12,
+    marginBottom: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    height: 42,
+  },
+  searchIcon:  { marginRight: 8 },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 0 },
+
   groupHeaderWrapper: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -589,4 +806,105 @@ const styles = StyleSheet.create({
     marginTop: 6,
     textAlign: 'center',
   },
+});
+// ─────────────────────────────────────────────
+// Barangay StyleSheet — compact, premium, modern
+// ─────────────────────────────────────────────
+
+const barangayStyles = StyleSheet.create({
+  // ── Strip wrapper ─────────────────────────
+  stripContainer: { marginBottom: 4 },
+  stripHeader: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 20, marginBottom: 10, marginTop: 10,
+  },
+  stripFlag: { fontSize: 18 },
+  stripTitle: { fontSize: 17, fontWeight: '900', letterSpacing: 0.3 },
+  newBadge: {
+    backgroundColor: '#FF2D55', borderRadius: 6,
+    paddingHorizontal: 5, paddingVertical: 2, marginLeft: 2,
+  },
+  newBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900', letterSpacing: 0.5 },
+  scrollContent: { paddingHorizontal: 20, paddingBottom: 6, gap: 10 },
+
+  // ── Header create button ──────────────────
+  createBtn: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#1A56FF',
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, gap: 4,
+  },
+  createBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+
+  // ── Barangay card — compact horizontal ───
+  // Left blue stripe + content side by side
+  card: {
+    flexDirection: 'row',
+    width: 185,
+    borderRadius: 16,
+    overflow: 'hidden',
+    // Shadow
+    shadowColor: '#0038A8',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.10,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  // Vertical left stripe (Philippine blue)
+  flagStripe: { width: 5, backgroundColor: '#0038A8' },
+  cardInner: { flex: 1, padding: 12 },
+  cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  cardEmoji: { fontSize: 16 },
+  cardName: { fontSize: 13, fontWeight: '800', flex: 1 },
+  cardMembers: { fontSize: 11, marginBottom: 10 },
+
+  // ── Join / Member button ──────────────────
+  joinBtn: {
+    backgroundColor: '#0038A8', borderRadius: 8,
+    paddingVertical: 6, alignItems: 'center',
+  },
+  joinBtnText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  joinedBtn: {
+    backgroundColor: 'transparent',
+    borderWidth: 1.5, borderColor: '#0038A8',
+  },
+  joinedBtnText: { color: '#0038A8' },
+
+  // ── Empty state — hero CTA banner ────────
+  emptyBanner: {
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    padding: 18,
+    width: 320,
+    gap: 14,
+  },
+  emptyBannerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  emptyBannerEmoji: { fontSize: 32 },
+  emptyBannerTitle: { fontSize: 15, fontWeight: '800', marginBottom: 3 },
+  emptyBannerSub:   { fontSize: 12, lineHeight: 17 },
+
+  // Full-width button inside the banner
+  emptyBannerBtn: {
+    backgroundColor: '#0038A8',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+    shadowColor: '#0038A8',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.30,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  emptyBannerBtnText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 0.2,
+  },
+
+  // ── Divider ───────────────────────────────
+  divider: { height: 8, marginTop: 14 },
 });

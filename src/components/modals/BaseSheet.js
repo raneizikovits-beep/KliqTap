@@ -23,9 +23,20 @@ const BaseSheet = ({
     children, 
     sheetHeight = '85%', 
     showBackButton = false, 
-    onBackPress 
+    onBackPress,
+    isDark = false, // [FIX] previously accepted but never used — every caller
+                     // that passed isDark (PremiumUpgradeSheet, and now
+                     // GiftPointsSheet/RewardShopSheet/PointsHistorySheet)
+                     // was silently ignored; the sheet always rendered with
+                     // the fixed brand.bg/brand.ink regardless. Default
+                     // stays false so any existing caller that never passed
+                     // this prop keeps its exact previous look.
 }) => {
     if (!visible) return null;
+
+    const containerBg  = isDark ? '#0D0D1A' : brand.bg;
+    const headerBorder = isDark ? 'rgba(255,255,255,0.08)' : '#f0f0f0';
+    const titleColor   = isDark ? '#fff' : brand.ink;
     
     return (
         <Modal 
@@ -38,11 +49,11 @@ const BaseSheet = ({
                 behavior={Platform.OS === "ios" ? "padding" : "height"}
                 style={localStyles.modalOverlay}
             >
-                <View style={[localStyles.sheetContainer, { height: sheetHeight }]}>
+                <View style={[localStyles.sheetContainer, { height: sheetHeight, backgroundColor: containerBg }]}>
                     
-                    <View style={globalStyles.sheetHandleBar} />
+                    <View style={[globalStyles.sheetHandleBar, isDark && { backgroundColor: 'rgba(255,255,255,0.25)' }]} />
 
-                    <View style={localStyles.headerContainer}>
+                    <View style={[localStyles.headerContainer, { borderBottomColor: headerBorder }]}>
                         {showBackButton ? (
                             <TouchableOpacity onPress={onBackPress || onClose} style={localStyles.headerButton}>
                                 <Text style={[globalStyles.p, localStyles.backText]}>{'< Back'}</Text>
@@ -53,7 +64,7 @@ const BaseSheet = ({
                             </TouchableOpacity>
                         )}
                         
-                        <Text style={localStyles.headerTitle} numberOfLines={1}>
+                        <Text style={[localStyles.headerTitle, { color: titleColor }]} numberOfLines={1}>
                             {title}
                         </Text>
                         

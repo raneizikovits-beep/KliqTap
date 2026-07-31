@@ -45,17 +45,21 @@ import {
   InteractionManager,
   Linking,
   useWindowDimensions,
+  Modal,
 } from 'react-native';
 
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Data from '../constants/data';
 import { routeTrend, getTrendMeta } from '../utils/trendRouter';
 import { useAppStore } from '../store/useAppStore';
+import { chatService } from '../store/chatService'; // 🐛 real home of the socket — not useAppStore
 import { Ionicons } from '@expo/vector-icons';
 import { StoryModal } from '../components/modals/PeekModals';
 import KliqPulseBoard from '../components/KliqPulseBoard';
 import { fetchAPI } from '../store/api';
-import { useNavigation } from '@react-navigation/native';
+import LiveDiscoveryScreen from './LiveDiscoveryScreen'; // ⭐️ הוספנו את זה
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import ScrollToTopFab from '../components/ScrollToTopFab';
 import { trackEvent } from '../utils/analytics'; // 
 // ─── Optional native modules (safe fallbacks if not installed) ────────────────
 
@@ -517,7 +521,7 @@ const LiveZoneItem = React.memo(({ zone, isDark, onPress }) => {
     <TouchableOpacity activeOpacity={0.8} onPress={() => onPress(zone)} style={localStyles.liveZoneContainer}>
       <Animated.View style={[localStyles.liveOuterRing, { transform: [{ scale: pulseAnim }] }]}>
         <LinearGradient
-          colors={['#FF0050', '#8A2387', '#E94057', '#F27121']}
+          colors={['#FFD200', '#FF0050', '#8E2DE2']}
           style={localStyles.liveGradientRing}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
@@ -530,6 +534,7 @@ const LiveZoneItem = React.memo(({ zone, isDark, onPress }) => {
 
       {/* LIVE badge — positioned over the avatar ring */}
       <View style={[localStyles.liveBadgeContainer, { borderColor: isDark ? '#000' : '#F9FAFB' }]}>
+        <View style={localStyles.liveBadgeDot} />
         <Text style={localStyles.liveBadgeText}>LIVE</Text>
       </View>
 
@@ -1298,8 +1303,11 @@ export default function HomeScreen({ setSecondSheet }) {
   const [activeVibeFilter, setActiveVibeFilter] = useState('All');
   const [viewingStory, setViewingStory] = useState(null);
   const [realityData, setRealityData] = useState({ weather: null, news: null, loading: true });
+  const [scrollY, setScrollY] = useState(0); // 🆕 for scroll-to-top button
+  const [isLiveDiscoveryOpen, setIsLiveDiscoveryOpen] = useState(false); // ⭐️ הוספנו את זה
 
   const isHandlingPress = useRef(false);
+  const scrollRef = useRef(null); // 🆕 for scroll-to-top button
   const isDark = userSettings?.darkMode === true;
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -1327,12 +1335,51 @@ export default function HomeScreen({ setSecondSheet }) {
     try {
       const data = await fetchAPI('/live/zones');
       if (Array.isArray(data)) {
-        setRealLiveZones(data);
+        // התיקון: חוסם כפילויות - מוודא שכל משתמש מופיע רק פעם אחת ב-LIVE NOW
+        const uniqueZones = Array.from(new Map(data.map(zone => [zone.hostId || zone.host_id || zone.id, zone])).values());
+        setRealLiveZones(uniqueZones);
       }
     } catch (error) {
       console.warn('[HomeScreen] Error fetching live zones:', error);
     }
   }, []);
+
+  // 🐛 FIX: the previous useFocusEffect-only refresh never fired when a live
+  // room closed, because LiveRoomScreen is rendered as a plain conditional
+  // overlay (not a real navigation screen) — so HomeScreen never "re-focuses"
+  // in the React Navigation sense. This listens for the server's global
+  // 'live_zone_ended' broadcast instead, which fires the moment ANY live ends,
+  // regardless of navigation state, so the avatar disappears immediately.
+  // 🐛 FIX: `socket` isn't a field on useAppStore — the real instance lives on
+  // the chatService singleton (client/src/store/chatService.js). Poll briefly
+  // in case this screen mounts before connectSocket() has finished at login.
+  useEffect(() => {
+    let socket = chatService.socket;
+    const handleZoneEnded = () => loadLiveZones();
+
+    if (socket?.connected) {
+      socket.on('live_zone_ended', handleZoneEnded);
+      return () => socket.off('live_zone_ended', handleZoneEnded);
+    }
+
+    // 🐛 ROOT-CAUSE FIX: nothing in the app was ever calling connectSocket() —
+    // it's defined in chatSlice.js/socialSlice.js but never invoked anywhere,
+    // so chatService.socket never got created. HomeScreen mounts right after
+    // login, so it's a reasonable place to kick this off for the whole app.
+    useAppStore.getState().connectSocket?.();
+
+    const interval = setInterval(() => {
+      if (chatService.socket) {
+        socket = chatService.socket;
+        socket.on('live_zone_ended', handleZoneEnded);
+        clearInterval(interval);
+      }
+    }, 300);
+    return () => {
+      clearInterval(interval);
+      socket?.off('live_zone_ended', handleZoneEnded);
+    };
+  }, [loadLiveZones]);
 
   const fetchedRef = useRef(false);
   useEffect(() => {
@@ -1344,6 +1391,17 @@ export default function HomeScreen({ setSecondSheet }) {
     const t = setTimeout(() => fetchRealityContext(), 300);
     return () => clearTimeout(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ⭐️ תיקון: רענון אוטומטי של הלייבים בכל פעם שהמסך חוזר לפוקוס (יעלים את האווטר שלך שסיימת)
+  useFocusEffect(
+    useCallback(() => {
+      // נותנים לשרת 800 מילישניות לעבד את מחיקת הלייב לפני שאנחנו מושכים נתונים חדשים
+      const timer = setTimeout(() => {
+        loadLiveZones();
+      }, 800);
+      return () => clearTimeout(timer);
+    }, [loadLiveZones])
+  );
 
   useEffect(() => {
     const animation = Animated.loop(
@@ -1502,10 +1560,12 @@ export default function HomeScreen({ setSecondSheet }) {
   return (
     <View style={[localStyles.container, { backgroundColor: isDark ? '#000' : '#FFF' }]}>
      <ScrollView
+        ref={scrollRef}
         contentContainerStyle={localStyles.flatListContent}
         showsVerticalScrollIndicator={false}
         nestedScrollEnabled={true}
-        scrollEventThrottle={16}
+        scrollEventThrottle={100}
+        onScroll={(e) => setScrollY(e.nativeEvent.contentOffset.y)}
         contentInsetAdjustmentBehavior="never"
         refreshControl={
           <RefreshControl
@@ -1619,6 +1679,40 @@ export default function HomeScreen({ setSecondSheet }) {
 
           {/* ── 5 COMMUNITY VIBE TRACKER ── */}
           <CommunityVibeTracker isDark={isDark} motivation={dynamicCommunityVibe} />
+
+          {/* ── 5B. LIVE NOW — fetched from API (moved up from #17 for visibility) ── */}
+          <View style={localStyles.section}>
+            <View style={localStyles.rowBetween}>
+              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <Text style={[localStyles.sectionLabel, { color: isDark ? '#555' : '#BBB', marginBottom: 0 }]}>LIVE NOW 🔴</Text>
+                {realLiveZones.length > 0 && (
+                  <View style={[localStyles.liveHeaderBadge, { marginBottom: 0 }]}>
+                    <View style={localStyles.liveDot} />
+                    <Text style={localStyles.liveHeaderBadgeText}>{realLiveZones.length} LIVE</Text>
+                  </View>
+                )}
+              </View>
+              <TouchableOpacity onPress={() => setIsLiveDiscoveryOpen(true)}>
+                <Text style={{ color: '#00F5D4', fontSize: 12, fontWeight: '800' }}>See All</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={localStyles.liveScroll}>
+              {realLiveZones.length > 0 ? (
+                realLiveZones.map((zone) => (
+                  <LiveZoneItem
+                    key={zone.id}
+                    zone={zone}
+                    isDark={isDark}
+                    onPress={handleLivePress}
+                  />
+                ))
+              ) : (
+                <View style={{ paddingVertical: 20, paddingHorizontal: 10 }}>
+                  <Text style={{ color: isDark ? '#666' : '#aaa', fontStyle: 'italic', fontSize: 13 }}>No one is live right now.</Text>
+                </View>
+              )}
+            </ScrollView>
+          </View>
 
           {/* ── 6. THE WORLD RIGHT NOW (News — visual only) ────────────────── */}
           {realityData.loading ? (
@@ -1925,34 +2019,7 @@ export default function HomeScreen({ setSecondSheet }) {
             </ScrollView>
           </View>
 
-          {/* ── 17. LIVE NOW — fetched from API ── */}
-          <View style={localStyles.section}>
-            <View style={localStyles.rowBetween}>
-              <Text style={[localStyles.sectionLabel, { color: isDark ? '#555' : '#BBB' }]}>LIVE NOW 🔴</Text>
-              {realLiveZones.length > 0 && (
-                <View style={localStyles.liveHeaderBadge}>
-                  <View style={localStyles.liveDot} />
-                  <Text style={localStyles.liveHeaderBadgeText}>{realLiveZones.length} LIVE</Text>
-                </View>
-              )}
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={localStyles.liveScroll}>
-              {realLiveZones.length > 0 ? (
-                realLiveZones.map((zone) => (
-                  <LiveZoneItem
-                    key={zone.id}
-                    zone={zone}
-                    isDark={isDark}
-                    onPress={handleLivePress}
-                  />
-                ))
-              ) : (
-                <View style={{ paddingVertical: 20, paddingHorizontal: 10 }}>
-                  <Text style={{ color: isDark ? '#666' : '#aaa', fontStyle: 'italic', fontSize: 13 }}>No one is live right now.</Text>
-                </View>
-              )}
-            </ScrollView>
-          </View>
+          {/* LIVE NOW moved — now sits right after Community Vibe Tracker (section 5B), higher up the feed */}
 
           {/* ── 19. TOP CREATORS (visual only) ─────────────────────────────── */}
           {topCreators.length > 0 && (
@@ -1970,6 +2037,21 @@ export default function HomeScreen({ setSecondSheet }) {
       </ScrollView>
 
       {viewingStory && <StoryModal item={viewingStory} onClose={() => setViewingStory(null)} />}
+
+      {/* ⭐️ מסך הדיסקברי של הלייבים ⭐️ */}
+      <Modal visible={isLiveDiscoveryOpen} animationType="slide" onRequestClose={() => setIsLiveDiscoveryOpen(false)}>
+        <LiveDiscoveryScreen 
+          onClose={() => setIsLiveDiscoveryOpen(false)}
+          onSelectZone={(zone) => {
+            setIsLiveDiscoveryOpen(false);
+            // הקריאה הזו תפתח את הלייב הספציפי במערכת הנוכחית שלך
+            setSecondSheet?.({ source: 'LiveRoom', roomId: zone.id, roomName: zone.name, zone, isDark });
+          }}
+        />
+      </Modal>
+
+      {/* 🆕 Scroll-to-top floating button — LEFT side */}
+      <ScrollToTopFab scrollY={scrollY} listRef={scrollRef} isDark={isDark} />
     </View>
   );
 }
@@ -2170,14 +2252,15 @@ const localStyles = StyleSheet.create({
 
   liveScroll: { paddingHorizontal: 20, gap: 16 },
 
-  // ─── LIVE ZONES STYLES (V2 — Instagram Stories Style) ──────────────────────
-  liveZoneContainer: { alignItems: 'center', marginRight: 18, width: 72 },
-  liveOuterRing: { width: 72, height: 72, borderRadius: 36, shadowColor: '#E94057', shadowOpacity: 0.4, shadowRadius: 8, elevation: 5 },
-  liveGradientRing: { width: 72, height: 72, borderRadius: 36, padding: 3, justifyContent: 'center', alignItems: 'center' },
-  liveInnerRing: { width: 66, height: 66, borderRadius: 33, borderWidth: 3, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
-  liveAvatar: { width: 60, height: 60, borderRadius: 30, resizeMode: 'cover' },
-  liveBadgeContainer: { position: 'absolute', bottom: 32, backgroundColor: '#FF0050', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 2 },
-  liveBadgeText: { color: '#fff', fontSize: 8, fontWeight: '900', letterSpacing: 0.5 },
+  // ─── LIVE ZONES STYLES (V3 — Squircle, KliqTap signature look) ──────────────
+  liveZoneContainer: { alignItems: 'center', marginRight: 18, width: 100 },
+  liveOuterRing: { width: 100, height: 100, borderRadius: 28, shadowColor: '#FF2D55', shadowOpacity: 0.5, shadowRadius: 10, shadowOffset: { width: 0, height: 0 }, elevation: 6 },
+  liveGradientRing: { width: 100, height: 100, borderRadius: 28, padding: 4, justifyContent: 'center', alignItems: 'center' },
+  liveInnerRing: { width: 92, height: 92, borderRadius: 24, borderWidth: 4, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
+  liveAvatar: { width: 84, height: 84, borderRadius: 19, resizeMode: 'cover' },
+  liveBadgeContainer: { position: 'absolute', bottom: 32, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FF0050', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 9, borderWidth: 2, gap: 4 },
+  liveBadgeDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: '#fff' },
+  liveBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900', letterSpacing: 0.5 },
   liveZoneName: { fontSize: 11, fontWeight: '700', marginTop: 10, textAlign: 'center' },
   viewersPill: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 10, marginTop: 4, gap: 3 },
   viewersText: { color: '#fff', fontSize: 9, fontWeight: '800' },

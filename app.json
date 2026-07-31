@@ -2,19 +2,16 @@
   "expo": {
     "name": "KliqTap",
     "slug": "kliqtap-new-app",
-    "version": "1.2.0",
+    "version": "1.6.4",
     "orientation": "portrait",
     "icon": "./src/assets/icon.png",
     "userInterfaceStyle": "light",
     "scheme": "kliqtap",
     "newArchEnabled": false,
     "splash": {
-    "image": "./src/assets/blank-splash.png",
-    "resizeMode": "contain",
-    "backgroundColor": "#ffffff"
-    },
-    "updates": {
-      "url": "https://u.expo.dev/4fd97fe0-dfbc-4103-aace-3abca76bb5d3"
+      "image": "./src/assets/blank-splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
     },
     "runtimeVersion": {
       "policy": "appVersion"
@@ -22,7 +19,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.kliq.tap",
-      "buildNumber": "2",
+      "buildNumber": "28",
       "infoPlist": {
         "NSCameraUsageDescription": "KliqTap needs camera access to let you share photos, videos, and stories.",
         "NSMicrophoneUsageDescription": "KliqTap needs microphone access for voice rooms, video calls, and voice notes.",
@@ -38,8 +35,8 @@
       }
     },
     "android": {
-      "versionCode": 21,
-      "softwareKeyboardLayoutMode": "pan",
+      "versionCode": 28,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
@@ -48,7 +45,7 @@
       "googleServicesFile": "./google-services.json",
       "config": {
         "googleMaps": {
-          "apiKey": "AIzaSyCDVaG7_kK1EZ9UdSp-DUscOCGvQ6aWK1w"
+          "apiKey": "AIzaSyDwJa9p0UNZ-DlDIN4SAQQZJDZvyK7wlRY"
         }
       },
       "permissions": [
@@ -100,12 +97,6 @@
         }
       ],
       [
-        "expo-av",
-        {
-          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone"
-        }
-      ],
-      [
         "expo-image-picker",
         {
           "photosPermission": "Allow $(PRODUCT_NAME) to access your photos"
@@ -121,13 +112,18 @@
       "expo-font",
       "@react-native-community/datetimepicker",
       "@react-native-firebase/app",
-      "@react-native-firebase/analytics"
+      "@react-native-firebase/analytics",
+      "expo-audio",
+      "expo-video"
     ],
     "owner": "kliqtap",
     "extra": {
       "eas": {
         "projectId": "4fd97fe0-dfbc-4103-aace-3abca76bb5d3"
       }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/4fd97fe0-dfbc-4103-aace-3abca76bb5d3"
     }
   }
 }

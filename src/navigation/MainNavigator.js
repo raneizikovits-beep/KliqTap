@@ -176,8 +176,16 @@ function MainNavigator(props) {
     // [FIX HIGH] ScreenErrorBoundary isolates runtime screen crashes.
     // A thrown error inside CurrentScreen is caught here and shown as an
     // in-place error UI — the rest of the app (modals, nav bar, etc.) keeps running.
+    // [FIX] key={screenName} forces React to unmount/remount a fresh
+    // ScreenErrorBoundary instance whenever the active tab changes. Without a
+    // key, MainNavigator stays at the same position in the tree across tab
+    // switches (only `tab` prop changes), so React reuses the SAME boundary
+    // instance forever — once any screen crashes, hasError stays true and the
+    // user is stuck on the error UI for every tab they switch to afterward,
+    // until a full app reload. The key makes a crash isolate to one screen,
+    // as originally intended.
     return (
-        <ScreenErrorBoundary screenName={screenName}>
+        <ScreenErrorBoundary key={screenName} screenName={screenName}>
             <CurrentScreen {...screenProps} />
         </ScreenErrorBoundary>
     );

@@ -15,7 +15,8 @@ import { useAppStore } from '../store/useAppStore';
 import * as Data from '../constants/data';
 import PostCard from '../components/PostCard';
 import { PostCommentsModal } from '../components/modals/PostCommentsModal';
-import { PostLikesModal } from '../components/modals/PostLikesModal'; // 👈 הייבוא החדש
+import { PostLikesModal } from '../components/modals/PostLikesModal';
+import ScrollToTopFab from '../components/ScrollToTopFab';
 // ─────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────
@@ -112,12 +113,13 @@ export default function ExploreScreen({ navigation, setSecondSheet }) {
 
   const isDark = userSettings?.darkMode === true;
 
-  const [refreshing, setRefreshing]     = useState(false);
+  const [refreshing, setRefreshing]       = useState(false);
   const [commentPostId, setCommentPostId] = useState(null);
-  const [likesPostId, setLikesPostId]   = useState(null); // 👈 הסטייט החדש
+  const [likesPostId, setLikesPostId]     = useState(null);
+  const [scrollY, setScrollY]             = useState(0); // 🆕 scroll-to-top
 
-  // Abort-safe ref — prevents setState after unmount
   const mountedRef = useRef(true);
+  const flatRef    = useRef(null); // 🆕 scroll-to-top
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -222,6 +224,7 @@ export default function ExploreScreen({ navigation, setSecondSheet }) {
   return (
     <View style={[styles.mainBg, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
       <FlatList
+        ref={flatRef}
         data={posts}
         keyExtractor={keyExtractor}
         renderItem={renderItem}
@@ -233,21 +236,23 @@ export default function ExploreScreen({ navigation, setSecondSheet }) {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            // FIX: `colors` is Android-only; `tintColor` is iOS.
-            // Both should be provided for cross-platform consistency.
             colors={[Data.brand.blue]}
             tintColor={Data.brand.blue}
           />
         }
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.5}
+        onScroll={(e) => setScrollY(e.nativeEvent.contentOffset.y)}
+        scrollEventThrottle={100}
         showsVerticalScrollIndicator={false}
-        // Performance tuning (aligned with TribesScreen V2.0)
         initialNumToRender={5}
         maxToRenderPerBatch={8}
         windowSize={7}
         removeClippedSubviews
       />
+
+      {/* 🆕 Scroll-to-top button — LEFT side */}
+      <ScrollToTopFab scrollY={scrollY} listRef={flatRef} isDark={isDark} />
 
       <PostCommentsModal
         postId={commentPostId}

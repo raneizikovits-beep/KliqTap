@@ -17,7 +17,7 @@
 //
 // All other functionality is preserved 100%:
 //   - VoiceCallModal, VideoCallModal, IncomingCallModal
-//   - RTCView fallback, ExpoAudio fallback
+//   - RTCView fallback, expo-audio fallback
 //   - All animations, status text logic, peer streams, controls.
 
 import React, { useEffect, useRef } from 'react';
@@ -56,12 +56,13 @@ if (Platform.OS !== 'web') {
     }
 }
 
-let ExpoAudio = null;
+let createNativeSound = null;
+let setNativeAudioMode = null;
 if (Platform.OS !== 'web') {
     try {
-        ExpoAudio = require('expo-av').Audio;
+        ({ createAudioPlayer: createNativeSound, setAudioModeAsync: setNativeAudioMode } = require('expo-audio'));
     } catch (error) {
-        console.warn("expo-av not installed — ringtone disabled on native");
+        console.warn("expo-audio not installed — ringtone disabled on native");
     }
 }
 
@@ -122,11 +123,11 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                             } catch (e) {}
                         }
                     };
-                } else if (ExpoAudio) {
-                    await ExpoAudio.setAudioModeAsync({
-                        playsInSilentModeIOS: true,
-                        staysActiveInBackground: false,
-                        shouldDuckAndroid: true,
+                } else if (createNativeSound) {
+                    await setNativeAudioMode({
+                        playsInSilentMode: true,
+                        shouldPlayInBackground: false,
+                        interruptionMode: 'duckOthers', // ⚠️ מיפוי הכי קרוב ל-shouldDuckAndroid הישן — כדאי לוודא מול תיעוד expo-audio
                     });
                     if (!isCurrent()) return;
 
@@ -134,22 +135,20 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                         ? require('../../assets/mixkit-calling-ringtone.mp3') 
                         : require('../../assets/mixkit-waiting-ringtone.wav');
 
-                    const { sound } = await ExpoAudio.Sound.createAsync(
-                        nativeSource,
-                        { isLooping: true, shouldPlay: true, volume: 0.85 }
-                    );
+                    const sound = createNativeSound(nativeSource);
+                    sound.loop = true;
+                    sound.volume = 0.85;
+                    sound.play();
 
-                    // [FIX-3] Critical re-check after the async createAsync
+                    // [FIX-3] Critical re-check after creating the player
                     if (!isCurrent()) {
-                        try { await sound.stopAsync(); } catch (e) {}
-                        try { await sound.unloadAsync(); } catch (e) {}
+                        try { sound.pause(); sound.release(); } catch (e) {}
                         return;
                     }
 
                     handleRef.current = {
-                        stop: async () => {
-                            try { await sound.stopAsync(); } catch (e) {}
-                            try { await sound.unloadAsync(); } catch (e) {}
+                        stop: () => {
+                            try { sound.pause(); sound.release(); } catch (e) {}
                         }
                     };
                 }

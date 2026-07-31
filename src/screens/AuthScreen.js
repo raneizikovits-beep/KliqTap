@@ -447,6 +447,7 @@ export default function AuthScreen() {
                   <View style={localStyles.brandDot} />
                 </View>
                 <Text style={localStyles.tagline}>Tap into your world.</Text>
+                <Text style={localStyles.socialProof}>🌏 Connecting Cebu, the Philippines & beyond</Text>
               </View>
 
               <View style={[localStyles.card, { backgroundColor: isDark ? '#121212' : '#fff' }]}>
@@ -640,6 +641,56 @@ export default function AuthScreen() {
                       </TouchableOpacity>
                     )}
 
+                    {/* ── COMING SOON: Facebook ──────────────────────────── */}
+                    <TouchableOpacity
+                      style={[localStyles.socialBtn, {
+                        backgroundColor: isDark ? '#1C1C1E' : '#fff',
+                        borderColor: isDark ? '#2a2a2a' : '#eee',
+                        opacity: 0.6,
+                      }]}
+                      onPress={() => Alert.alert(
+                        'Coming Soon 🚀',
+                        'Facebook login is on its way. Stay tuned!',
+                        [{ text: 'OK' }],
+                      )}
+                      accessibilityLabel="Facebook login — coming soon"
+                    >
+                      <View style={localStyles.fbIconBox}>
+                        <Text style={localStyles.fbIconText}>f</Text>
+                      </View>
+                      <Text style={[localStyles.socialText, { color: isDark ? '#555' : '#bbb', flex: 1 }]}>
+                        Continue with Facebook
+                      </Text>
+                      <View style={localStyles.soonBadge}>
+                        <Text style={localStyles.soonText}>Soon</Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    {/* ── COMING SOON: TikTok ────────────────────────────── */}
+                    <TouchableOpacity
+                      style={[localStyles.socialBtn, {
+                        backgroundColor: isDark ? '#1C1C1E' : '#fff',
+                        borderColor: isDark ? '#2a2a2a' : '#eee',
+                        opacity: 0.6,
+                      }]}
+                      onPress={() => Alert.alert(
+                        'Coming Soon 🚀',
+                        'TikTok login is on its way. Stay tuned!',
+                        [{ text: 'OK' }],
+                      )}
+                      accessibilityLabel="TikTok login — coming soon"
+                    >
+                      <View style={[localStyles.fbIconBox, { backgroundColor: '#010101' }]}>
+                        <Ionicons name="musical-note" size={12} color="#fff" />
+                      </View>
+                      <Text style={[localStyles.socialText, { color: isDark ? '#555' : '#bbb', flex: 1 }]}>
+                        Continue with TikTok
+                      </Text>
+                      <View style={localStyles.soonBadge}>
+                        <Text style={localStyles.soonText}>Soon</Text>
+                      </View>
+                    </TouchableOpacity>
+
                     {/* Switch mode footer */}
                     <View style={localStyles.footer}>
                       <Text style={{ color: isDark ? '#aaa' : '#666' }}>{isLogin ? "Don't have an account? " : 'Already have an account? '}</Text>
@@ -685,7 +736,14 @@ const localStyles = StyleSheet.create({
   divider:       { flexDirection: 'row', alignItems: 'center', marginVertical: 20 },
   line:          { flex: 1, height: 1 },
   orText:        { marginHorizontal: 10, fontSize: 12 },
-  socialBtn:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1, height: 50, borderRadius: 16, marginBottom: 12 },
+  socialBtn:     { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: 1, height: 50, borderRadius: 16, marginBottom: 12, paddingHorizontal: 16 },
   socialText:    { fontWeight: '600', marginLeft: 10 },
   footer:        { flexDirection: 'row', justifyContent: 'center', marginTop: 15 },
+
+  // Social proof + Coming Soon
+  socialProof:   { color: 'rgba(255,255,255,0.65)', fontSize: 13, marginTop: 6, letterSpacing: 0.2 },
+  soonBadge:     { backgroundColor: 'rgba(10,132,255,0.15)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
+  soonText:      { color: '#0A84FF', fontSize: 11, fontWeight: '700' },
+  fbIconBox:     { width: 20, height: 20, borderRadius: 4, backgroundColor: '#1877F2', justifyContent: 'center', alignItems: 'center' },
+  fbIconText:    { color: '#fff', fontWeight: '900', fontSize: 14, lineHeight: 20 },
 });

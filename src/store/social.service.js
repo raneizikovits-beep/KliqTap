@@ -65,17 +65,21 @@ export async function trackPostShare(postId) {
     return fetchAPI(`/posts/${postId}/share`, { method: 'POST' });
 }
 
-export async function createPost(text, groupId = null, imageUri = null) {
+export async function createPost(text, groupId = null, imageUri = null, originalPostId = null) {
     if (!imageUri) {
+        const payload = { text: text || '', groupId, imageUrl: null };
+        if (originalPostId) payload.originalPostId = String(originalPostId);
+
         return fetchAPI('/posts', {
             method: 'POST',
-            body: JSON.stringify({ text, groupId, imageUrl: null }),
+            body: JSON.stringify(payload),
         });
     }
 
     const formData = new FormData();
     formData.append('text', text || '');
     if (groupId) formData.append('groupId', String(groupId));
+    if (originalPostId) formData.append('originalPostId', String(originalPostId));
 
     await appendMediaToFormData(formData, 'image', imageUri, 'post_upload.jpg');
 
@@ -87,15 +91,27 @@ export async function deletePost(postId) {
 }
 
 export async function editPost(postId, newText, newImageUri = null, shouldDeleteImage = false) {
-    const formData = new FormData();
-    formData.append('text', newText || '');
-
-    if (shouldDeleteImage) formData.append('deleteImage', 'true');
+    // ⭐️ התיקון: אם יש תמונה חדשה, חייבים לשלוח דרך FormData ולא ב-JSON רגיל
     if (newImageUri) {
-        await appendMediaToFormData(formData, 'image', newImageUri, 'post_edit.jpg');
-    }
+        const formData = new FormData();
+        formData.append('text', newText || '');
+        if (shouldDeleteImage) formData.append('deleteImage', 'true');
+        
+        await appendMediaToFormData(formData, 'file', newImageUri);
 
-    return fetchAPI(`/posts/${postId}`, { method: 'PATCH', body: formData });
+        return fetchAPI(`/posts/${postId}`, {
+            method: 'PATCH',
+            body: formData, // ה-fetchAPI שלנו מספיק חכם לזהות FormData ולא לדרוש Content-Type
+        });
+    } else {
+        // אם אין תמונה חדשה, שולחים JSON כרגיל (הרבה יותר קל ומהיר לשרת)
+        const body = { text: newText };
+        if (shouldDeleteImage) body.deleteImage = true;
+        return fetchAPI(`/posts/${postId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(body),
+        });
+    }
 }
 
 // ====================================================

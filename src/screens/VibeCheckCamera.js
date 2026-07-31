@@ -1,5 +1,5 @@
 // client/src/screens/VibeCheckCamera.js
-// ✅ V4.0 PRODUCTION: Full architectural refactor — clean, modular, secure, scalable
+// ✅ V55 PRODUCTION: Full architectural refactor — clean, modular, secure, scalable (expo-video updated)
 
 import React, {
   useState,
@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useCallback,
   useMemo,
+  memo,
 } from 'react';
 import {
   View,
@@ -27,7 +28,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { Video, ResizeMode } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
 import ViewShot from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -40,7 +41,7 @@ import * as PulseService from '../store/pulse.service';
 // Constants
 // ─────────────────────────────────────────────
 
-const { height } = Dimensions.get('window'); // ⭐️ FIX: `width` was destructured but never used anywhere in this file — removed.
+const { height } = Dimensions.get('window');
 
 /**
  * Available text overlay colours.
@@ -83,6 +84,27 @@ const DESTINATIONS = {
 // ─────────────────────────────────────────────
 // Sub-components
 // ─────────────────────────────────────────────
+
+/**
+ * 🆕 PreviewVideo Component (expo-video integration)
+ * רכיב עזר להצגת הווידאו שצולם בתצוגה המקדימה בבטחה
+ */
+const PreviewVideo = memo(({ uri, style }) => {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+
+  return (
+    <VideoView
+      style={style}
+      player={player}
+      allowsFullscreen={false}
+      allowsPictureInPicture={false}
+      contentFit="cover"
+    />
+  );
+});
 
 /**
  * Full-screen loading spinner — shown while permission status is resolving.
@@ -269,10 +291,6 @@ export default function VibeCheckCamera({ onClose }) {
   const [permission, requestPermission] = useCameraPermissions();
 
   // ─── Navigation / step ──────────────────────
-  // FIX: 'step' is now the single source of truth for which stage the
-  // camera is in. The old `isMounted` state was used both as a mount
-  // guard AND as a navigation signal, causing the component to render
-  // an empty <View> instead of closing when the user pressed Cancel.
   const [step, setStep] = useState('camera'); // 'camera' | 'preview'
 
   // ─── Camera hardware state ───────────────────
@@ -303,7 +321,7 @@ export default function VibeCheckCamera({ onClose }) {
   // ─── Refs ─────────────────────────────────────
   const cameraRef    = useRef(null);
   const viewShotRef  = useRef(null);
-  const recordingTimerRef = useRef(null); // FIX: track setTimeout so it can be cleared
+  const recordingTimerRef = useRef(null);
 
   // Abort-safe ref — prevents setState after unmount
   const mountedRef = useRef(true);
@@ -311,8 +329,6 @@ export default function VibeCheckCamera({ onClose }) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      // Clear pending recording timer on unmount to prevent calling
-      // cameraRef.recordAsync on an already-unmounted component
       if (recordingTimerRef.current) clearTimeout(recordingTimerRef.current);
     };
   }, []);
@@ -370,7 +386,6 @@ export default function VibeCheckCamera({ onClose }) {
         quality: 0.7,
         skipProcessing: true,
       });
-      // Pause live preview to prevent flicker during the transition to preview step
       if (cameraRef.current?.pausePreview) {
         await cameraRef.current.pausePreview();
       }
@@ -396,12 +411,10 @@ export default function VibeCheckCamera({ onClose }) {
 
     if (mountedRef.current) {
       setIsRecording(true);
-      setCameraMode('video'); // Switch hardware pipeline to video
+      setCameraMode('video');
     }
 
-    // Slight delay allows Android hardware to safely re-initialise
     recordingTimerRef.current = setTimeout(async () => {
-      // Guard: component may have unmounted during the delay
       if (!mountedRef.current || !cameraRef.current) return;
 
       try {
@@ -412,7 +425,6 @@ export default function VibeCheckCamera({ onClose }) {
           setStep('preview');
         }
       } catch (error) {
-        // "stopped before any data" is normal when shutter released too fast
         if (error?.message?.includes('stopped before any data could be produced')) {
           console.log('[VibeCheck] Recording cancelled: shutter released too fast.');
         } else {
@@ -427,12 +439,6 @@ export default function VibeCheckCamera({ onClose }) {
   }, [isCameraReady, isRecording]);
 
   const handleStopRecording = useCallback(() => {
-    // ⭐️ FIX: a press shorter than RECORD_INIT_DELAY_MS used to leave the
-    // pending recordAsync() timer alive — it would fire AFTER this function
-    // already reset the UI to idle, silently starting a real recording the
-    // user has no way to stop (isRecording is already false on the JS side).
-    // Cancelling the timer here closes that gap regardless of how the camera
-    // module behaves if stopRecording() is called before recordAsync() runs.
     if (recordingTimerRef.current) {
       clearTimeout(recordingTimerRef.current);
       recordingTimerRef.current = null;
@@ -441,7 +447,7 @@ export default function VibeCheckCamera({ onClose }) {
       cameraRef.current.stopRecording();
       if (mountedRef.current) {
         setIsRecording(false);
-        setCameraMode('picture'); // Reset hardware pipeline
+        setCameraMode('picture');
       }
     }
   }, [isRecording]);
@@ -450,19 +456,6 @@ export default function VibeCheckCamera({ onClose }) {
   // Publish
   // ─────────────────────────────────────────────
 
-  /**
-   * handlePublish
-   *
-   * Flow:
-   *   1. If photo + overlay text exists → capture the composite via ViewShot
-   *   2. Upload to the selected destination(s)
-   *   3. Refresh global data
-   *   4. Close the camera
-   *
-   * FIX: setIsPublishing(false) was only called inside the catch block in V3.4.
-   * If refreshAllData threw, the button would remain permanently disabled.
-   * Now it is always reset in the finally block.
-   */
   const handlePublish = useCallback(async () => {
     if (isPublishing || !capturedMedia) return;
 
@@ -472,7 +465,6 @@ export default function VibeCheckCamera({ onClose }) {
     try {
       let finalUri = capturedMedia;
 
-      // Composite photo + text overlay into a single image via ViewShot
       if (
         mediaType === 'photo' &&
         overlayText.trim().length > 0 &&
@@ -481,7 +473,6 @@ export default function VibeCheckCamera({ onClose }) {
         finalUri = await viewShotRef.current.capture();
       }
 
-      // Route to the correct upload path
       if (destination === DESTINATIONS.BOTH) {
         await PulseService.magicUpload(finalUri);
       } else if (destination === DESTINATIONS.PULSE) {
@@ -492,13 +483,11 @@ export default function VibeCheckCamera({ onClose }) {
 
       if (refreshAllData) await refreshAllData();
 
-      // Close — no need to set isMounted; just call the parent callback
       onClose();
     } catch (error) {
       console.error('[VibeCheck] Publish error:', error);
       Alert.alert('Failed', 'Upload error. Please try again.');
     } finally {
-      // FIX: always reset the flag so the button is not permanently stuck
       if (mountedRef.current) setIsPublishing(false);
     }
   }, [
@@ -510,15 +499,12 @@ export default function VibeCheckCamera({ onClose }) {
   // Close / back
   // ─────────────────────────────────────────────
 
-  // FIX: removed setIsMounted(false) — isMounted state has been replaced
-  // by mountedRef. Calling setIsMounted(false) before onClose() was causing
-  // the component to render an empty <View> for one frame, visible as a flash.
   const handleClose = useCallback(() => {
     onClose();
   }, [onClose]);
 
   // ─────────────────────────────────────────────
-  // Stable toolbar callbacks (prevent TextToolbar re-renders)
+  // Stable toolbar callbacks
   // ─────────────────────────────────────────────
 
   const handleDoneTextMode = useCallback(() => setTextMode(false), []);
@@ -529,11 +515,6 @@ export default function VibeCheckCamera({ onClose }) {
   // Preview content (photo or video + overlay)
   // ─────────────────────────────────────────────
 
-  /**
-   * Draggable text overlay + back/text-add controls.
-   * Defined via useMemo so it is not re-created on every render;
-   * only updates when the text-related state or textMode changes.
-   */
   const OverlayContent = useMemo(() => (
     <>
       {!textMode && overlayText.length > 0 && (
@@ -583,13 +564,17 @@ export default function VibeCheckCamera({ onClose }) {
     if (mediaType === 'video') {
       return (
         <View style={styles.previewBg}>
-          <Video
-            source={{ uri: capturedMedia }}
-            style={StyleSheet.absoluteFillObject}
-            resizeMode={ResizeMode.COVER}
-            shouldPlay
-            isLooping
-          />
+          {Platform.OS === 'web' ? (
+            <video
+              src={capturedMedia}
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              autoPlay
+              loop
+              playsInline
+            />
+          ) : (
+            <PreviewVideo uri={capturedMedia} style={StyleSheet.absoluteFillObject} />
+          )}
           {OverlayContent}
         </View>
       );
@@ -603,7 +588,7 @@ export default function VibeCheckCamera({ onClose }) {
   }, [mediaType, capturedMedia, OverlayContent]);
 
   // ─────────────────────────────────────────────
-  // Permission guards (rendered before hardware is accessed)
+  // Permission guards
   // ─────────────────────────────────────────────
 
   if (!permission) {
@@ -687,7 +672,6 @@ export default function VibeCheckCamera({ onClose }) {
 
   return (
     <View style={styles.container}>
-      {/* Captured media + draggable text overlay, captured by ViewShot */}
       <ViewShot
         ref={viewShotRef}
         options={{ format: 'jpg', quality: 0.8 }}
@@ -696,7 +680,6 @@ export default function VibeCheckCamera({ onClose }) {
         {renderPreviewContent()}
       </ViewShot>
 
-      {/* Text-edit mode overlay */}
       {textMode && (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : null}
@@ -729,7 +712,6 @@ export default function VibeCheckCamera({ onClose }) {
         </KeyboardAvoidingView>
       )}
 
-      {/* Publisher suite (hidden while in text-edit mode) */}
       {!textMode && (
         <LinearGradient
           colors={['transparent', 'rgba(0,0,0,0.85)', '#000']}
@@ -759,11 +741,9 @@ export default function VibeCheckCamera({ onClose }) {
 // ─────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  // ── Container / camera ────────────────────
   container: { flex: 1, backgroundColor: '#000' },
   camera:    { flex: 1, justifyContent: 'space-between' },
 
-  // ── Top bar ───────────────────────────────
   topBar: {
     flexDirection: 'row',
     padding: 20,
@@ -778,7 +758,6 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)',
   },
 
-  // ── Bottom bar / shutter ──────────────────
   bottomBar: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -798,7 +777,6 @@ const styles = StyleSheet.create({
   shutterInnerRecording: { backgroundColor: '#FF3B30', width: 36, height: 36, borderRadius: 8 },
   shutterPoint: { width: 10, height: 10, borderRadius: 5, backgroundColor: 'rgba(0,0,0,0.1)' },
 
-  // ── Preview ───────────────────────────────
   previewBg: { flex: 1 },
   previewTopTools: {
     flexDirection: 'row', justifyContent: 'space-between',
@@ -812,7 +790,6 @@ const styles = StyleSheet.create({
   },
   aaText: { color: '#fff', fontWeight: 'bold', fontSize: 18 },
 
-  // ── Draggable text ─────────────────────────
   draggableTextContainer: {
     position: 'absolute',
     top: height / 3,
@@ -825,7 +802,6 @@ const styles = StyleSheet.create({
     textShadowRadius: 10,
   },
 
-  // ── Text-edit overlay ─────────────────────
   textEditOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(0,0,0,0.9)',
@@ -838,7 +814,6 @@ const styles = StyleSheet.create({
     width: '90%',
   },
 
-  // ── Text toolbar ──────────────────────────
   fixedToolbar: { paddingBottom: 40, borderTopLeftRadius: 30, borderTopRightRadius: 30, paddingTop: 10 },
   colorPickerInline: { paddingVertical: 15, paddingHorizontal: 20 },
   colorDot: { width: 38, height: 38, borderRadius: 19, marginRight: 15, borderWidth: 2 },
@@ -851,7 +826,6 @@ const styles = StyleSheet.create({
   doneBtn: { backgroundColor: '#fff', paddingHorizontal: 22, paddingVertical: 10, borderRadius: 18 },
   doneText: { color: '#000', fontWeight: 'bold' },
 
-  // ── Publisher suite ───────────────────────
   publisherSuite: {
     position: 'absolute', bottom: 0, width: '100%',
     padding: 20, paddingTop: 50,

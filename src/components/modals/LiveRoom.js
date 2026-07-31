@@ -56,20 +56,89 @@
 //   [CLEANUP] FloatingHeart's entrance animation had no unmount cleanup,
 //           unlike the equivalent already-correct pattern in PollVote.js's
 //           HypeEmoji. Trivial, zero-risk addition for consistency.
+//
+// [V2.2 — "Trends Publish" Audit Pass]:
+//   [BUG]   The header's X button called `onClose` directly with zero regard
+//           for live status — closing the sheet while LIVE never told the
+//           server the stream ended (no POST /live/end, no `end_live` socket
+//           emit). Viewers would be left watching a "live" room nobody is
+//           driving, and the session would never be marked ended server-
+//           side. Fixed: the X button now routes through the same
+//           confirm-then-properly-end flow as the footer's power button
+//           whenever a stream is actually live.
+//   [FEATURE] This file had ZERO capture/publish capability — the CameraView
+//           was preview-only (no recordAsync call anywhere), so there was
+//           genuinely no video to publish. Added a "Capture Highlight"
+//           control: the host can record up to 60s of the broadcast (same
+//           cap as DuetCompose's duet take — see note below) at any point
+//           while LIVE. After the stream ends, if a highlight was captured,
+//           a Publish screen appears (caption + Feed/Pulse target, same
+//           pattern as DuetCompose.js's results screen) so the host decides
+//           where it goes — exactly like a TikTok/IG-Live "save & share"
+//           flow. Posts through the *same already-proven* multipart
+//           contract DuetCompose uses (`/posts` or `/pulse`, field `image`,
+//           field `text`, `vibe` for Pulse) — no new backend guessed at.
+//   [NOTE]  60 seconds was chosen for the highlight cap to match the
+//           short-form "trend clip" standard already established in
+//           DuetCompose.js (`maxDuration: 60`), and is in line with how
+//           TikTok/Reels-style trend/challenge clips are capped industry-
+//           wide. The LIVE broadcast itself stays unlimited — only the
+//           *saved highlight* you can publish afterward is capped.
+//   [BUG]   CameraView was missing `mode="video"` — the same gap already
+//           fixed in DuetCompose.js's header log ("🐛 Fixes — mode='video'
+//           recording"). Without it, recordAsync() is unreliable on some
+//           platforms because the view isn't configured for video capture.
+//           Added now that this file actually records.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   TextInput, Keyboard, Platform, ActivityIndicator,
-  useWindowDimensions, Animated, Alert,
+  useWindowDimensions, Animated, Alert, SafeAreaView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
 import { fetchAPI } from '../../store/api';
 import { useAppStore } from '../../store/useAppStore';
+import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+
+// ─── Highlight capture cap (matches DuetCompose.js's trend-clip standard) ──
+const HIGHLIGHT_MAX_SECONDS = 60;
+
+// Same formatting helper already established in DuetCompose.js.
+const formatTime = (secs) => {
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+};
 
 // ─── Connection status enum ────────────────────────────────────────────────────
 const STATUS = { IDLE: 'idle', CONNECTING: 'connecting', LIVE: 'live', ENDED: 'ended', ERROR: 'error' };
+
+// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
+// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
+const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+
+  if (Platform.OS === 'web') {
+    return (
+      <video
+        src={uri}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', top: 0, left: 0 }}
+        autoPlay
+        loop
+        playsInline
+      />
+    );
+  }
+
+  return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
+});
+// ─────────────────────────────────────────────────────────────────────────────
 
 export const LiveRoom = ({ sheet, onClose, isDark }) => {
   // [FIX] Reactive — re-renders on rotation/resize, unlike Dimensions.get('window')
@@ -86,6 +155,14 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   const [sessionId, setSessionId]           = useState(null);
   const [connectionError, setConnectionError] = useState('');
 
+  // 🆕 v2.2 — Highlight capture + publish (see header changelog)
+  const [isCapturingHighlight, setIsCapturingHighlight] = useState(false);
+  const [highlightTime, setHighlightTime]   = useState(0);
+  const [highlightUri,  setHighlightUri]    = useState(null);
+  const [caption,       setCaption]         = useState('');
+  const [publishTo,     setPublishTo]       = useState('feed'); // 'feed' | 'pulse'
+  const [posting,       setPosting]         = useState(false);
+
   const cameraRef    = useRef(null);
   const scrollViewRef = useRef(null);
   const pulseAnim    = useRef(new Animated.Value(1)).current;
@@ -93,6 +170,7 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   const socketRef    = useRef(null);
   const reconnectRef = useRef(null);
   const inputRef     = useRef(null);
+  const highlightTimerRef = useRef(null);
 
   const user   = useAppStore(state => state.user);
   const socket = useAppStore(state => state.socket); // ← your socket instance from store
@@ -176,6 +254,15 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   const startStream = useCallback(async () => {
     setStatus(STATUS.CONNECTING);
     setConnectionError('');
+    // [FIX] Edge case: if a previous broadcast was force-ended by the server
+    // mid-highlight-capture (see 'stream_ended' handler above) and the host
+    // restarted a new stream before that old recordAsync() resolved, a stale
+    // highlight from session N could otherwise surface on session N+1's
+    // end-of-stream Publish screen. Clearing here ties every highlight to
+    // the broadcast it was actually captured in.
+    setHighlightUri(null);
+    setHighlightTime(0);
+    setCaption('');
     try {
       // Register live session on server → returns sessionId
       const res = await fetchAPI('/live/start', {
@@ -216,11 +303,23 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     } catch (e) {
       console.warn('[LiveRoom] endStream cleanup error:', e);
     }
-    onClose?.();
-  }, [sessionId, socket, onClose]);
+    setStatus(STATUS.ENDED);
+    // 🆕 v2.2 — If a highlight was captured during this broadcast, don't
+    // close yet — drop into the Publish Highlight screen (render guard
+    // below) so the host decides where it goes. No highlight → exactly the
+    // same immediate-close behavior as before.
+    if (!highlightUri) onClose?.();
+  }, [sessionId, socket, onClose, highlightUri]);
 
   // ─── Toggle live / confirm end ─────────────────────────────────────────────
   const toggleLive = useCallback(() => {
+    // 🆕 v2.2 — can't cleanly resolve a recordAsync() promise and end the
+    // session in the same tick, so rather than guess at the timing, ask the
+    // host to stop the highlight first. Simple and race-free.
+    if (isCapturingHighlight) {
+      Alert.alert('Still Recording', 'Stop your highlight recording before ending the stream.');
+      return;
+    }
     if (status === STATUS.LIVE) {
       // [BUG-1 FIX] Use Alert.alert, not alert()
       Alert.alert(
@@ -237,7 +336,18 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
       // nothing at all on tap. See header note for full detail.
       startStream();
     }
-  }, [status, startStream, endStream]);
+  }, [status, startStream, endStream, isCapturingHighlight]);
+
+  // 🆕 v2.2 — Close button: if live, route through the same confirm-then-
+  // properly-end flow as the footer's power button (see header changelog
+  // [BUG] entry). If not live, close immediately as before.
+  const handleClose = useCallback(() => {
+    if (status === STATUS.LIVE) {
+      toggleLive();
+    } else {
+      onClose?.();
+    }
+  }, [status, toggleLive, onClose]);
 
   // ─── Send message (appears immediately as optimistic UI; server echoes to all) ─
   const handleSend = useCallback(() => {
@@ -284,10 +394,69 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     }
   }, [sessionId, user?.id, socket]);
 
+  // ─── 🆕 v2.2 — Capture Highlight (record up to HIGHLIGHT_MAX_SECONDS of
+  // the live broadcast; doesn't affect or pause the broadcast itself) ───────
+  const startHighlight = useCallback(async () => {
+    if (!cameraRef.current || isCapturingHighlight || status !== STATUS.LIVE) return;
+    setIsCapturingHighlight(true);
+    setHighlightTime(0);
+    highlightTimerRef.current = setInterval(() => setHighlightTime(t => t + 1), 1000);
+    try {
+      const data = await cameraRef.current.recordAsync({ maxDuration: HIGHLIGHT_MAX_SECONDS });
+      if (data?.uri) setHighlightUri(data.uri);
+    } catch (e) {
+      console.warn('[LiveRoom] highlight record error:', e);
+      Alert.alert('Recording Failed', 'Could not capture a highlight clip. Please try again.');
+    }
+    clearInterval(highlightTimerRef.current);
+    setIsCapturingHighlight(false);
+  }, [isCapturingHighlight, status]);
+
+  const stopHighlight = useCallback(() => {
+    // Guard against a near-zero-length clip, same pattern as DuetCompose.
+    if (cameraRef.current && isCapturingHighlight && highlightTime >= 1) {
+      cameraRef.current.stopRecording();
+    }
+  }, [isCapturingHighlight, highlightTime]);
+
+  // 🆕 publish: FEED → POST /posts ; PULSE → POST /pulse — identical
+  // multipart contract to DuetCompose.js's publishDuet (field "image" even
+  // though this is video, field "text", "vibe" for Pulse). Reusing the
+  // already-proven contract rather than guessing at a new one.
+  const publishHighlight = useCallback(async () => {
+    if (!highlightUri || posting) return;
+    const isPulse  = publishTo === 'pulse';
+    const endpoint = isPulse ? '/pulse' : '/posts';
+    const text     = caption?.trim() || `🔴 Live highlight — ${trend}`;
+
+    setPosting(true);
+    try {
+      const form = new FormData();
+      form.append('image', { uri: highlightUri, name: 'live-highlight.mp4', type: 'video/mp4' });
+      form.append('text', text);
+      if (isPulse) form.append('vibe', 'Happy');
+
+      await fetchAPI(endpoint, { method: 'POST', body: form });
+      trackEvent('live_highlight_published', { target: publishTo, durationSec: highlightTime }); // 👈 הדיווח
+
+      Alert.alert(
+        'Posted! 🎉',
+        isPulse ? 'Your highlight is live as a Pulse for 24 hours.' : 'Your highlight is live on your Feed and Profile.',
+      );
+      onClose?.();
+    } catch (e) {
+      console.error('[LiveRoom] publish error:', e?.message || e);
+      Alert.alert('Upload failed', 'Could not post your highlight. Please try again.');
+    } finally {
+      setPosting(false);
+    }
+  }, [highlightUri, posting, publishTo, caption, trend, highlightTime, onClose]);
+
   // ─── Cleanup on unmount ────────────────────────────────────────────────────
   useEffect(() => {
     return () => {
       clearTimeout(reconnectRef.current);
+      clearInterval(highlightTimerRef.current); // 🆕 v2.2
       const sock = socket || socketRef.current;
       if (sock) {
         sock.off('viewers_update');
@@ -320,9 +489,82 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
 
   const isLive = status === STATUS.LIVE;
 
+  // 🆕 v2.2 — Publish Highlight screen: only reachable after the stream has
+  // ended AND a highlight clip exists. Mirrors DuetCompose.js's results
+  // screen (caption + Feed/Pulse target + Post) for a consistent feel
+  // across KLIQ's trend modals.
+  if (status === STATUS.ENDED && highlightUri) {
+    return (
+      <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]}>
+        <SafeAreaView style={{ flex: 1 }}>
+          <View style={styles.header}>
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn} accessibilityLabel="Discard and close">
+              <Ionicons name="close" size={24} color="#fff" />
+            </TouchableOpacity>
+            <Text style={styles.highlightHeaderTitle}>Stream Ended</Text>
+            <View style={{ width: 40 }} />
+          </View>
+
+          <View style={styles.highlightPreviewWrap}>
+            <PreviewVideo uri={highlightUri} /> {/* 👈 שימוש ב-PreviewVideo החדש */}
+          </View>
+
+          <TextInput
+            value={caption}
+            onChangeText={setCaption}
+            placeholder="Say something about this highlight…"
+            placeholderTextColor="#666"
+            style={styles.captionInput}
+            maxLength={200}
+            multiline
+          />
+
+          <View style={styles.targetRow}>
+            <TouchableOpacity
+              style={[styles.targetChip, publishTo === 'feed' && styles.targetChipOn]}
+              onPress={() => setPublishTo('feed')}
+            >
+              <Ionicons name="newspaper-outline" size={15} color={publishTo === 'feed' ? '#fff' : '#9A9AA8'} />
+              <Text style={[styles.targetText, publishTo === 'feed' && styles.targetTextOn]}>Feed</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.targetChip, publishTo === 'pulse' && styles.targetChipOn]}
+              onPress={() => setPublishTo('pulse')}
+            >
+              <Ionicons name="flash-outline" size={15} color={publishTo === 'pulse' ? '#fff' : '#9A9AA8'} />
+              <Text style={[styles.targetText, publishTo === 'pulse' && styles.targetTextOn]}>Pulse</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.highlightFooter}>
+            <TouchableOpacity style={styles.discardBtn} onPress={onClose} disabled={posting} accessibilityLabel="Discard highlight">
+              <Ionicons name="trash-outline" size={20} color="#fff" />
+              <Text style={styles.btnText}>Discard</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.postBtn, posting && { opacity: 0.7 }]}
+              onPress={publishHighlight}
+              disabled={posting}
+              accessibilityLabel="Post highlight"
+            >
+              {posting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <>
+                  <Text style={styles.postBtnText}>Post Highlight</Text>
+                  <Ionicons name="rocket" size={18} color="#fff" />
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        </SafeAreaView>
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]}>
-      <CameraView style={StyleSheet.absoluteFill} facing="front" ref={cameraRef} />
+      <CameraView style={StyleSheet.absoluteFill} facing="front" mode="video" ref={cameraRef} />
       <View style={styles.darkDimOverlay} pointerEvents="none" />
 
       <View style={styles.uiLayer}>
@@ -354,7 +596,8 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
             <Text style={styles.trendText} numberOfLines={1}>{trend}</Text>
           </View>
 
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+          {/* [BUG FIX] was onPress={onClose} directly — see header changelog */}
+          <TouchableOpacity onPress={handleClose} style={styles.closeBtn}>
             <Ionicons name="close" size={24} color="#fff" />
           </TouchableOpacity>
         </View>
@@ -369,6 +612,16 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
               <Text style={styles.errorBannerText}>{connectionError}</Text>
             </View>
           ) : null}
+
+          {/* 🆕 v2.2 — Highlight capture indicator (separate from the LIVE
+              badge — this marks the 60s clip being recorded to publish
+              afterward, not the broadcast itself) */}
+          {isCapturingHighlight && (
+            <View style={styles.highlightRecBadge} pointerEvents="none">
+              <View style={styles.highlightRecDot} />
+              <Text style={styles.highlightRecText}>REC {formatTime(highlightTime)}</Text>
+            </View>
+          )}
 
           {/* Live chat overlay */}
           {isLive && (
@@ -428,6 +681,17 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
             <View style={styles.activeFooter}>
               <TouchableOpacity onPress={triggerHype} style={styles.actionHypeBtn}>
                 <Ionicons name="heart" size={24} color="#FF006E" />
+              </TouchableOpacity>
+
+              {/* 🆕 v2.2 — Capture Highlight (record up to 60s to publish later) */}
+              <TouchableOpacity
+                onPress={isCapturingHighlight ? stopHighlight : startHighlight}
+                style={[styles.actionHighlightBtn, isCapturingHighlight && styles.actionHighlightBtnActive]}
+                accessibilityLabel={isCapturingHighlight ? 'Stop capturing highlight' : 'Capture a highlight clip'}
+              >
+                {isCapturingHighlight
+                  ? <View style={styles.highlightStopSquare} />
+                  : <Ionicons name="videocam" size={22} color="#fff" />}
               </TouchableOpacity>
 
               <View style={styles.inputWrap}>
@@ -531,4 +795,27 @@ const styles = StyleSheet.create({
   input:                  { color: '#fff', fontSize: 14, height: '100%' },
   sendBtn:                { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,150,255,0.8)', justifyContent: 'center', alignItems: 'center' },
   endLiveBtn:             { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FF006E', justifyContent: 'center', alignItems: 'center' },
+
+  // 🆕 v2.2 — Capture Highlight button (footer) + REC indicator (stream body)
+  actionHighlightBtn:       { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)' },
+  actionHighlightBtnActive: { backgroundColor: 'rgba(255,0,80,0.25)', borderColor: '#FF0050' },
+  highlightStopSquare:      { width: 16, height: 16, borderRadius: 3, backgroundColor: '#fff' },
+  highlightRecBadge:        { position: 'absolute', top: 0, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: '#FF0050', zIndex: 25 },
+  highlightRecDot:          { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FF0050' },
+  highlightRecText:         { color: '#fff', fontSize: 11, fontWeight: '900', fontVariant: ['tabular-nums'], letterSpacing: 0.5 },
+
+  // 🆕 v2.2 — Publish Highlight screen (post-stream)
+  highlightHeaderTitle: { color: '#fff', fontSize: 15, fontWeight: '900', letterSpacing: 0.3 },
+  highlightPreviewWrap: { flex: 1, marginHorizontal: 15, marginTop: 10, borderRadius: 22, overflow: 'hidden', backgroundColor: '#111' },
+  captionInput:         { color: '#fff', fontSize: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 14, marginHorizontal: 15, paddingHorizontal: 14, paddingVertical: 10, marginTop: 12, minHeight: 44, maxHeight: 90, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  targetRow:            { flexDirection: 'row', gap: 10, marginHorizontal: 15, marginTop: 10 },
+  targetChip:           { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  targetChipOn:         { backgroundColor: 'rgba(255,0,110,0.22)', borderColor: '#FF006E' },
+  targetText:           { color: '#9A9AA8', fontSize: 13, fontWeight: '800' },
+  targetTextOn:         { color: '#fff' },
+  highlightFooter:      { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, paddingVertical: 16, gap: 10 },
+  discardBtn:           { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  btnText:              { color: '#fff', fontSize: 15, fontWeight: '700' },
+  postBtn:              { flex: 1.4, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FF006E', paddingVertical: 14, borderRadius: 22, gap: 8 },
+  postBtnText:          { color: '#fff', fontSize: 15, fontWeight: '900' },
 });

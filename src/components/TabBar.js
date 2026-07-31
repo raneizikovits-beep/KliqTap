@@ -34,7 +34,6 @@ const TabBtn = ({ label, active, onPress, onExtra, type }) => {
   return (
     <TouchableOpacity 
         onPress={onPress} 
-        onLongPress={onExtra} 
         style={localStyles.tabBtn}
         activeOpacity={0.7}
     >

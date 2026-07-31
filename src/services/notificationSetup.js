@@ -23,6 +23,7 @@ import { fetchAPI } from '../store/api';
 import { navigate } from '../navigation/RootNavigation';
 import { useAppStore } from '../store/useAppStore';
 import { notificationBridge } from './notificationBridge';
+import { handleNotificationNavigation } from '../navigation/NotificationNavBridge';
 
 // ─── הגדרות התנהגות כשהאפליקציה פתוחה (Foreground) ───
 Notifications.setNotificationHandler({
@@ -36,6 +37,7 @@ Notifications.setNotificationHandler({
 
 let cachedDeviceToken = null;
 let listenersInstalled = false;
+let tokenRegistered    = false; // [FIX] prevents double-registration across all paths
 let _notifSubscriptions = []; // ⭐️ V8.1: stored so teardownPushNotifications() can .remove() them
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -111,8 +113,9 @@ export async function setupPushNotifications({ isAuthenticated = false } = {}) {
     cachedDeviceToken = null;
   }
 
-  if (cachedDeviceToken && isAuthenticated) {
+  if (cachedDeviceToken && isAuthenticated && !tokenRegistered) {
     await registerTokenWithServer(cachedDeviceToken);
+    tokenRegistered = true;
   } else if (cachedDeviceToken && !isAuthenticated) {
     if (__DEV__) console.log('🔐 FCM token cached — will register after login.');
   }
@@ -124,7 +127,13 @@ export async function setupPushNotifications({ isAuthenticated = false } = {}) {
     const tokenSub = Notifications.addPushTokenListener(async (pushTokenData) => {
       if (pushTokenData?.data) {
         cachedDeviceToken = pushTokenData.data;
-        await registerTokenWithServer(cachedDeviceToken).catch(() => {});
+        // Only re-register if the token actually changed (e.g. FCM rotation).
+        // Skip if we just registered the same token — prevents the listener from
+        // firing a duplicate call immediately after the initial registration.
+        if (!tokenRegistered) {
+          tokenRegistered = true;
+          await registerTokenWithServer(cachedDeviceToken).catch(() => {});
+        }
       }
     });
 
@@ -137,31 +146,61 @@ export async function setupPushNotifications({ isAuthenticated = false } = {}) {
       }
     });
 
-    // ניתוב כשהמשתמש לוחץ על התראה
+    // ניתוב כשהמשתמש לוחץ על התראה (background → foreground)
     const responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data ?? {};
-
-      if (data.type === 'INCOMING_CALL' && (data.roomId || data.entityId)) {
-        triggerIncomingCallModal(data);
-      } else if (data.type === 'MESSAGE' && (data.chatId || data.entityId)) {
-        navigate('ChatDetail', { chatId: data.chatId || data.entityId });
-      } else if ((data.type === 'LIKE' || data.type === 'COMMENT') && data.postId) {
-        navigate('PostDetail', { postId: data.postId });
-      }
+      _handleNotificationTap(data);
     });
 
     _notifSubscriptions = [tokenSub, receivedSub, responseSub];
     listenersInstalled = true;
   }
 
+  // ─── Killed-state: app opened by tapping a notification ──────────────────
+  // Called AFTER listeners are installed to avoid a race condition.
+  // NotificationNavBridge queues the nav if AppRoot hasn't registered yet.
+  const lastResponse = await Notifications.getLastNotificationResponseAsync();
+  if (lastResponse) {
+    _handleNotificationTap(lastResponse.notification.request.content.data ?? {});
+  }
+
   return cachedDeviceToken;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Shared handler — used by both the response listener (background→foreground)
+// and the killed-state check above, so both paths behave identically.
+// ─────────────────────────────────────────────────────────────────────────
+function _handleNotificationTap(data) {
+  if (!data?.type) return;
+
+  // INCOMING_CALL uses its own Zustand path (modal + ringtone system).
+  if (data.type === 'INCOMING_CALL') {
+    triggerIncomingCallModal(data);
+    return;
+  }
+
+  // [FIX] Previously called navigate('ChatDetail') / navigate('PostDetail') —
+  // neither screen exists in the Stack.Navigator. FOLLOW, INVITE, GROUP_REQUEST,
+  // AI_INSIGHT, SYSTEM_ALERT were also silently dropped with no navigation.
+  // NotificationNavBridge maps every type correctly to AppRoot's setTab().
+  handleNotificationNavigation(data);
 }
 
 export async function registerPushTokenAfterLogin() {
   if (!Device.isDevice) return null;
 
+  // [FIX] If already registered this session, skip — prevents the auth:login
+  // bridge from firing a duplicate call after setupPushNotifications already
+  // registered the token in the same session.
+  if (tokenRegistered) {
+    if (__DEV__) console.log('[PushSetup] Token already registered this session — skipping duplicate.');
+    return cachedDeviceToken;
+  }
+
   if (cachedDeviceToken) {
     await registerTokenWithServer(cachedDeviceToken);
+    tokenRegistered = true;
     return cachedDeviceToken;
   }
 
@@ -175,6 +214,7 @@ export function teardownPushNotifications() {
   _notifSubscriptions.forEach(sub => sub?.remove());
   _notifSubscriptions = [];
   listenersInstalled = false;
+  tokenRegistered    = false; // reset so next login re-registers
 }
 
 async function requestPermissions() {

@@ -17,11 +17,9 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore'; 
 import { brand } from '../constants/data';
 
-// ⭐️ ייבוא נכון ובטוח של הפילטרים למניעת קריסות
-const rawFilters = require('./filters.json');
-const filtersArray = Array.isArray(rawFilters) ? rawFilters : (rawFilters.default || rawFilters.filters || []);
+import localFilters from './filters.json';
 
-// המפתח שלך ל-Web
+// המפתח המעודכן שלך ל-Web
 const DEEPAR_API_KEY = 'a103cc0834883df8761d40338796a91de73a80eda4cd962bf5089f94a0250e7c42523f49b0393378';
 
 const ACCENT = '#7C5CFF';
@@ -80,7 +78,7 @@ const cropTo4x5 = async (uri) => {
   }
 };
 
-// ⭐️ קוד HTML שכולל את תיקון הזום (וידאו לאורך) ותיקון הפילטרים
+// קוד ה-HTML שיוזרק לתוך ה-WebView
 const DEEPAR_HTML = `
   <!DOCTYPE html>
   <html>
@@ -88,51 +86,58 @@ const DEEPAR_HTML = `
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <style>
       body { margin: 0; background: #000; overflow: hidden; display: flex; justify-content: center; align-items: center; }
-      canvas { width: 100vw; height: 100vh; object-fit: contain; transform: scale(1.5) scaleX(-1); }
-      #loader { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-family: sans-serif; font-weight: bold; font-size: 14px; }
+      canvas { width: 100vw; height: 100vh; object-fit: contain; transform: scaleX(-1); }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/deepar/js/deepar.js"></script>
   </head>
   <body>
     <canvas id="deepar-canvas"></canvas>
-    <div id="loader">WAKING UP KLIQ AI...</div>
     <script>
       let deepAR = null;
       let isFront = true;
-      let videoElement = null;
+
+      // ⭐️ מתחילת הצ'אט: קובע את רזולוציית הקנבס בפועל (בפיקסלים אמיתיים) לפי
+      // devicePixelRatio של המכשיר, כדי שהתמונה תהיה חדה גם על מסכים צפופים
+      // (Retina/AMOLED). זה לא נוגע בניהול המצלמה של DeepAR - רק בחדות התצוגה.
+      function sizeCanvasToScreen() {
+        const canvas = document.getElementById('deepar-canvas');
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(window.innerWidth * dpr);
+        canvas.height = Math.round(window.innerHeight * dpr);
+      }
+      sizeCanvasToScreen();
+      window.addEventListener('resize', sizeCanvasToScreen);
+      window.addEventListener('orientationchange', sizeCanvasToScreen);
 
       async function init() {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: 'user',
-              width: { ideal: 720 },
-              height: { ideal: 1280 },
-              aspectRatio: { ideal: 9/16 }
-            },
-            audio: false
-          });
-
-          videoElement = document.createElement('video');
-          videoElement.playsInline = true;
-          videoElement.autoplay = true;
-          videoElement.muted = true;
-          videoElement.srcObject = stream;
-
-          await new Promise((resolve) => {
-            videoElement.onloadedmetadata = () => { videoElement.play(); resolve(); };
-          });
-
+          // ── No pre-call getUserMedia: it was creating an unused stream and made
+          // DeepAR compete for the camera, which caused the extreme zoom on
+          // high-res phones. DeepAR opens its own stream; we configure it below.
           deepAR = await deepar.initialize({
             licenseKey: '${DEEPAR_API_KEY}',
             canvas: document.getElementById('deepar-canvas'),
             deeparWasmPath: 'https://cdn.jsdelivr.net/npm/deepar/wasm/deepar.wasm',
             effect: '',
-            additionalOptions: { cameraConfig: { disableDefaultCamera: true } }
+            // ⭐️ FIX: רזולוציה מתונה (720x1280 במקום 1080x1920) - מספיק לאיכות טובה
+            // בלי "לדרוש" מהמכשיר לעבור לעדשת זום/טלה כדי להשיג רזולוציה גבוהה מדי.
+            // + ניסיון מפורש לאפס זום ישירות בבקשת המצלמה עצמה (advanced constraint),
+            // למקרה שהמכשיר פותח עם זום דיפולטיבי שאינו 1x.
+            additionalOptions: {
+              cameraConfig: {
+                facingMode: 'user',
+                mediaStreamConstraints: {
+                  video: {
+                    facingMode: 'user',
+                    width: { ideal: 720 },
+                    height: { ideal: 1280 },
+                    advanced: [{ zoom: 1 }]
+                  },
+                  audio: false
+                }
+              }
+            }
           });
-
-          deepAR.setVideoElement(videoElement, true);
-          document.getElementById('loader').style.display = 'none';
           
           window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'initialized' }));
         } catch (e) {
@@ -142,6 +147,7 @@ const DEEPAR_HTML = `
       }
       init();
 
+      // ⭐️ פתרון בעיית הפילטרים: טעינת הקובץ כ-Blob מתוך Base64 כדי לעקוף חסימות אבטחה של CORS
       window.loadFilterFromBase64 = async function(base64String) {
         try {
             const res = await fetch('data:application/octet-stream;base64,' + base64String);
@@ -165,23 +171,13 @@ const DEEPAR_HTML = `
       };
 
       window.flipCamera = async function() {
-        if (deepAR && videoElement) {
+        if (deepAR) {
           isFront = !isFront;
           const canvas = document.getElementById('deepar-canvas');
           canvas.style.transform = isFront ? 'scaleX(-1)' : 'scaleX(1)';
-          
-          const newStream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: isFront ? 'user' : 'environment',
-              width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9/16 }
-            },
-            audio: false
-          });
-          videoElement.srcObject = newStream;
-          await new Promise((resolve) => {
-            videoElement.onloadedmetadata = () => { videoElement.play(); resolve(); };
-          });
-          deepAR.setVideoElement(videoElement, isFront);
+          // No separate getUserMedia needed; DeepAR manages the stream on flip.
+          await deepAR.stopCamera();
+          await deepAR.startCamera({ facingMode: isFront ? 'user' : 'environment' });
         }
       };
     </script>
@@ -192,12 +188,16 @@ const DEEPAR_HTML = `
 export const KliqCameraFilters = ({ navigation }) => {
   const webViewRef = useRef(null);
 
+  // Dynamic tile sizing — show ~5 tiles visible at once regardless of screen width.
+  // A fixed 84px meant only 3–4 tiles on wide high-density screens (S24 Ultra etc.)
   const { width: SCREEN_W } = useWindowDimensions();
-  const TILE_W = Math.floor((SCREEN_W - 28) / 5); 
+  const TILE_W = Math.floor((SCREEN_W - 28) / 5); // 5 tiles + side padding
   const TILE_LABEL_W = TILE_W + 4;
+
+  // Safe area bottom inset so the tray doesn't overlap gesture nav bars.
   const insets = useSafeAreaInsets();
 
-  const allFilters = useMemo(() => filtersArray, []);
+  const allFilters = useMemo(() => localFilters.filters || [], []);
   const categories = useMemo(
     () => ['all', ...Array.from(new Set(allFilters.map((f) => f.category)))],
     [allFilters]
@@ -267,8 +267,20 @@ export const KliqCameraFilters = ({ navigation }) => {
         showToast('Captured 📸');
         setIsCapturing(false); 
         
-        const croppedUri = await cropTo4x5(tempUri);
-        setCapturedUri(tempUri);
+        // ⭐️ FIX: המראה (mirror) בתצוגה החיה היא CSS בלבד על ה-canvas - deepAR.takeScreenshot()
+        // מחזיר את הפריים הגולמי בלי המראה. בלעדי זה, הצילום השמור יוצא הפוך אופקית
+        // ביחס למה שהמשתמש ראה בזמן הצילום. מהפכים אותו כאן כדי שיתאים בדיוק.
+        try {
+          const flipped = await ImageManipulator.manipulateAsync(
+            tempUri,
+            [{ flip: ImageManipulator.FlipType.Horizontal }],
+            { compress: 0.95, format: ImageManipulator.SaveFormat.JPEG }
+          );
+          setCapturedUri(flipped.uri);
+        } catch (e) {
+          console.warn('Mirror flip failed, using original:', e);
+          setCapturedUri(tempUri);
+        }
       } else if (data.type === 'error') {
         console.error('🛑 DeepAR Web error:', data.message);
       }
@@ -292,6 +304,7 @@ export const KliqCameraFilters = ({ navigation }) => {
         throw new Error('file_url must be http(s)');
       }
 
+      // ⭐️ מורידים את הפילטר לטלפון, ואז שולחים אותו ל-WebView כ-Base64
       const localUri = FileSystem.cacheDirectory + 'filter_' + filter.id + '.deepar';
       const fileInfo = await FileSystem.getInfoAsync(localUri);
       
@@ -390,7 +403,7 @@ export const KliqCameraFilters = ({ navigation }) => {
         </TouchableOpacity>
       );
     },
-    [activeFilterId, loadingFilterId, handleFilterSelect, TILE_LABEL_W, TILE_W]
+    [activeFilterId, loadingFilterId, handleFilterSelect]
   );
 
   if (!hasPermissions) {
@@ -542,14 +555,14 @@ const styles = StyleSheet.create({
   permissionWrap: { flex: 1, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', padding: 32 },
   permissionText: { color: '#fff', textAlign: 'center', marginTop: 16, fontSize: 16, lineHeight: 22 },
 
-  topBar: { position: 'absolute', top: 80, left: 16, right: 16, zIndex: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  topBar: { position: 'absolute', top: 50, left: 16, right: 16, zIndex: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   topRight: { flexDirection: 'row', gap: 10 },
   iconBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: BG_DIM, alignItems: 'center', justifyContent: 'center' },
 
   toast: { position: 'absolute', top: 110, alignSelf: 'center', zIndex: 30, backgroundColor: 'rgba(0,0,0,0.82)', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },
   toastText: { color: '#fff', fontSize: 13, fontWeight: '600' },
 
-  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 10 },
+  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 10 }, // paddingBottom now dynamic (safe area)
 
   captureRow: { alignItems: 'center', marginBottom: 14 },
   captureOuter: { width: 76, height: 76, borderRadius: 38, alignItems: 'center', justifyContent: 'center' },

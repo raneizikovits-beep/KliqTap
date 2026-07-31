@@ -4,7 +4,9 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-export const API_BASE_URL = (process.env as any).EXPO_PUBLIC_API_URL || 'https://api.kliqtap.com';
+export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://api.kliqtap.com';
+
+if (__DEV__) console.log('🔗 [DEBUG] API_BASE_URL is:', API_BASE_URL);
 
 const ACCESS_TOKEN_KEY = 'auth_access_token';
 const REFRESH_TOKEN_KEY = 'auth_refresh_token';
@@ -126,10 +128,10 @@ export const setAuthFailureCallback = (callback: (() => void) | null): void => {
     onAuthFailureCallback = callback;
 };
 
-export const setAuthTokens = (access: string | null, refresh: string | null): void => {
+export const setAuthTokens = async (access: string | null, refresh: string | null): Promise<void> => {
     currentAccessToken = access;
     currentRefreshToken = refresh;
-    saveTokensToStorage(access, refresh);
+    await saveTokensToStorage(access, refresh);
 };
 
 export const clearLocalTokens = (): void => {
@@ -178,9 +180,14 @@ const attemptTokenRefresh = async (): Promise<string> => {
         });
 
         if (!response.ok) {
-            clearLocalTokens();
-            if (onAuthFailureCallback) onAuthFailureCallback();
-            throw new APIError('Session expired.', response.status);
+            // התיקון: מוחקים טוקנים וזורקים החוצה *רק* בשגיאות הרשאה קריטיות (401 או 403)
+            if (response.status === 401 || response.status === 403) {
+                clearLocalTokens();
+                if (onAuthFailureCallback) onAuthFailureCallback();
+                throw new APIError('Session expired definitively.', response.status);
+            }
+            // בכל שגיאה אחרת (נפילת רשת, עומס בשרת) אנחנו שומרים על החשבון פתוח!
+            throw new APIError('Network/Server issue during refresh. Preserving session.', response.status);
         }
         
         const data = await response.json();
@@ -194,7 +201,7 @@ const attemptTokenRefresh = async (): Promise<string> => {
             throw new Error("No valid token received from server");
         }
 
-        setAuthTokens(newAccessToken, newRefreshToken);
+        await setAuthTokens(newAccessToken, newRefreshToken);
         return newAccessToken;
     } finally {
         clearTimeout(timeoutId);
@@ -339,10 +346,10 @@ export async function fetchAPI<T = any>(
         }
 
         if (response.status === 429) {
-            // 🛡️ הגנה: במקום להפיל שגיאה, נמתין וננסה שוב פעם אחת בלבד
-            if (__DEV__) console.warn('[API] 429 Detected - Throttling request...');
-            await new Promise(resolve => setTimeout(resolve, 2000)); // המתנה של 2 שניות
-            return fetchAPI<T>(endpoint, options); // ניסיון נוסף
+            // ⭐️ התיקון: עוצרים את הלולאה האינסופית! 
+            // במקום לנסות שוב ושוב ולהקריס את המכשיר, זורקים שגיאה כדי שהאפליקציה תמשיך לרוץ.
+            if (__DEV__) console.warn('[API] 429 Detected - Request blocked to prevent infinite loop.');
+            throw new APIError('Too Many Requests from server. Please wait a moment.', 429);
         }
 
         if (!response.ok) {
@@ -356,7 +363,12 @@ export async function fetchAPI<T = any>(
         if (response.status === 204) return null as unknown as T;
 
         const text = await response.text();
-        return (text ? JSON.parse(text) : ({} as T)) as T;
+        if (!text) return {} as T;
+        try {
+            return JSON.parse(text) as T;
+        } catch {
+            throw new APIError('Received an invalid response from the server.', response.status);
+        }
 
     } catch (error: any) {
         if (error?.name === 'AbortError') {

@@ -1,18 +1,7 @@
 // client/src/components/modals/PostSharesModal.js
-//
-// [V1.1 — Engineering Audit Fixes]:
-// [BUG]   Same race condition as PostLikesModal.js's identical fix this
-//         session — the mount effect had no protection against a stale
-//         response landing after postId had already changed again. Fixed
-//         with the standard React "cancelled" flag pattern.
-// [LOW]   The @username text was missing the `isDark && textDark` override
-//         that its immediate sibling (the display name, right above it) has.
-//         Minor, low-severity inconsistency — added for consistency.
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, Modal, TouchableOpacity, FlatList, Image, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-
-// ⭐️ התיקון: הוספנו עוד ../ כדי לעלות מתוך תיקיית modals לתיקיית src ואז ל-store
 import { fetchPostShares } from '../../store/social.service';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -20,12 +9,12 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
     
-    // משיכת הגדרות עיצוב (תואם לשאר המערכת שלך)
+    // משיכת הגדרות עיצוב ופונקציית הניווט לפרופיל
     const settings = useAppStore(state => state.userSettings || {});
+    const fetchProfilePreview = useAppStore(state => state.fetchProfilePreview);
     const isDark = settings.darkMode === true;
 
     useEffect(() => {
-        // [FIX] Standard "cancelled" guard — see header note for full detail.
         let cancelled = false;
 
         if (visible && postId) {
@@ -43,7 +32,7 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
                 }
             })();
         } else {
-            setShares([]); // ניקוי הנתונים כשהחלון נסגר
+            setShares([]);
         }
 
         return () => { cancelled = true; };
@@ -53,8 +42,13 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
         const user = item.user;
         if (!user) return null;
         
+        // ⭐️ התיקון: עטפנו ב-TouchableOpacity כדי לאפשר לחיצה וניווט לפרופיל
         return (
-            <View style={localStyles.userRow}>
+            <TouchableOpacity 
+                style={localStyles.userRow} 
+                onPress={() => { onClose(); fetchProfilePreview(user.id); }}
+                activeOpacity={0.7}
+            >
                 <Image
                     source={{ uri: user.avatarUrl || 'https://via.placeholder.com/150' }}
                     style={localStyles.avatar}
@@ -65,11 +59,10 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
                     </Text>
                     <Text style={[localStyles.username, isDark && localStyles.textDark]}>@{user.username}</Text>
                 </View>
-                {/* אייקון קטן שמסמל שיתוף (Repost) */}
                 <View style={localStyles.iconWrapper}>
                     <Ionicons name="repeat" size={18} color="#4ECDC4" />
                 </View>
-            </View>
+            </TouchableOpacity>
         );
     };
 
@@ -81,11 +74,9 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
             onRequestClose={onClose}
         >
             <View style={localStyles.overlay}>
-                {/* לחיצה מחוץ לחלון תסגור אותו */}
                 <TouchableOpacity style={localStyles.backgroundArea} onPress={onClose} activeOpacity={1} />
                 
                 <View style={[localStyles.bottomSheet, isDark && localStyles.sheetDark]}>
-                    {/* כותרת החלון */}
                     <View style={localStyles.header}>
                         <Text style={[localStyles.title, isDark && localStyles.textDark]}>Shared by</Text>
                         <TouchableOpacity onPress={onClose} style={localStyles.closeBtn}>
@@ -93,7 +84,6 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
                         </TouchableOpacity>
                     </View>
 
-                    {/* תוכן החלון */}
                     {loading ? (
                         <ActivityIndicator size="large" color="#4ECDC4" style={localStyles.loader} />
                     ) : shares.length === 0 ? (

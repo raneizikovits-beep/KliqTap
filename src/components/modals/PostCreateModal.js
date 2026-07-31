@@ -1,13 +1,7 @@
 // client/src/components/modals/PostCreateModal.js
-// 🏆 KliqMind V4 — Radar Fully Wired + Media Fix + Props Restored
-// Fixes:
-//   [BUG-1] Web Publishing Fix (preserved)
-//   [BUG-2] setPulseCreateOpen is not a function (preserved)
-//   [BUG-3] Property 'dailyChallenge' doesn't exist (preserved)
-//   [BUG-4] POST Image/Video Display Distortion (Fixed)
-//   [BUG-5] Restored postImageUri prop that was accidentally removed in V3 🚀
+// 🏆 KliqTap V55.0 — BULLETPROOF WEB FILE PICKER (Native HTML5 Bypass) + Edit Flow + Expo Video Upgrade
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, memo } from 'react';
 import { 
     Modal, View, Text, TextInput, TouchableOpacity, ActivityIndicator, 
     KeyboardAvoidingView, Platform, StyleSheet, Dimensions, 
@@ -16,12 +10,12 @@ import {
 import ViewShot from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker'; 
-import { Video, ResizeMode } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
 import Toast from 'react-native-toast-message';
 
 import * as Data from '../../constants/data';
 import { useAppStore } from '../../store/useAppStore'; 
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { trackEvent } from '../../utils/analytics'; 
 
 const { width, height: screenHeight } = Dimensions.get('window');
 
@@ -40,6 +34,26 @@ const FONTS = [
     Platform.OS === 'ios' ? 'System' : 'Roboto',
     'serif', 'monospace', 'sans-serif', 'cursive'
 ];
+
+/**
+ * 🆕 PostVideoPreview Component (expo-video integration)
+ * רכיב עזר להצגת הווידאו המצורף לפוסט בבטחה
+ */
+const PostVideoPreview = memo(({ uri, style }) => {
+    const player = useVideoPlayer(uri, (p) => {
+        p.loop = true;
+    });
+
+    return (
+        <VideoView
+            style={style}
+            player={player}
+            allowsFullscreen
+            allowsPictureInPicture
+            contentFit="contain"
+        />
+    );
+});
 
 export function PostCreateModal({ visible, onClose, postToEdit = null, preSelectedImageUri = null, postImageUri = null, imageUri = null }) {
   
@@ -111,7 +125,8 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
 
   useEffect(() => {
      if (visible) {
-          const incomingUri = postImageUri || imageUri || preSelectedImageUri || null;
+          const existingPostImg = postToEdit ? (postToEdit.imageUrl || postToEdit.image) : null;
+          const incomingUri = postImageUri || imageUri || preSelectedImageUri || existingPostImg || null;
           
           setLocalImageUri(incomingUri);
           setMediaAssets(incomingUri ? [{ uri: incomingUri, type: 'image' }] : []);
@@ -134,8 +149,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
               if (ratio > 0 && ratio < Infinity) {
                 setImageAspectRatio(ratio);
               }
-            }, (error) => {
-              console.warn('[PostCreateModal] getSize error', error);
+            }, () => {
               setImageAspectRatio(1); 
             });
           } else {
@@ -177,9 +191,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
         trackEvent('content_published', { postType, isVideo, hasTextOverlay: !!overlayTrimmed, mediaCount: mediaAssets.length });
 
         if (Platform.OS === 'web' && overlayTrimmed && !localImageUri) {
-            finalCaption = finalCaption
-                ? `${finalCaption}\n\n${overlayTrimmed}`
-                : overlayTrimmed;
+            finalCaption = finalCaption ? `${finalCaption}\n\n${overlayTrimmed}` : overlayTrimmed;
         }
         
         if (finalCaption === '' && finalMediaUri) {
@@ -193,7 +205,12 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
         }
 
         if (postToEdit) {
-            await editPost(postToEdit.id, finalCaption);
+            const originalImage = postToEdit.imageUrl || postToEdit.image;
+            const isUnchangedImage = (originalImage === localImageUri);
+            const actuallyNewImageUri = (!isUnchangedImage && localImageUri) ? finalMediaUri : null;
+            const shouldDeleteImage = (!!originalImage && !localImageUri && !actuallyNewImageUri);
+
+            await editPost(postToEdit.id, finalCaption, actuallyNewImageUri, shouldDeleteImage);
             Toast.show({ type: 'success', text1: 'Updated!', text2: 'Post saved successfully.' });
         } else {
             await createPost(finalCaption, null, finalMediaUri);
@@ -209,6 +226,23 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
   };
 
   const handleOpenCamera = async () => {
+    if (Platform.OS === 'web') {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*;capture=camera';
+        input.onchange = (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const uri = URL.createObjectURL(file);
+                setLocalImageUri(uri);
+                setIsVideo(file.type.startsWith('video'));
+                setOverlayText('');
+            }
+        };
+        input.click();
+        return;
+    }
+
     try {
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
         if (status !== 'granted') {
@@ -216,56 +250,62 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
             return;
         }
         let result = await ImagePicker.launchCameraAsync({
-           mediaTypes: ImagePicker.MediaTypeOptions.All, 
+           mediaTypes: ['images'], 
            allowsEditing: false, 
            quality: 0.8,
-           videoMaxDuration: 60
         });
         if (!result.canceled && result.assets?.length > 0) {
             const asset = result.assets[0];
             setLocalImageUri(asset.uri);
             setIsVideo(asset.type === 'video' || asset.uri.endsWith('.mp4') || asset.uri.endsWith('.mov'));
             setOverlayText(''); 
-            
-            if (asset.type === 'image' && asset.width > 0 && asset.height > 0) {
-              setImageAspectRatio(asset.width / asset.height);
-            }
+            if (asset.type === 'image' && asset.width > 0 && asset.height > 0) setImageAspectRatio(asset.width / asset.height);
         }
-    } catch (error) { 
-        console.error("[PostCreateModal] Camera Error:", error); 
-    }
+    } catch (error) { console.error("[PostCreateModal] Camera Error:", error); }
   };
 
   const handlePickMedia = async () => {
+       if (Platform.OS === 'web') {
+           const input = document.createElement('input');
+           input.type = 'file';
+           input.accept = 'image/*,video/mp4,video/quicktime';
+           input.onchange = (e) => {
+               const file = e.target.files[0];
+               if (file) {
+                   const uri = URL.createObjectURL(file);
+                   setMediaAssets([{ uri, type: file.type.startsWith('video') ? 'video' : 'image' }]);
+                   setActiveMediaIndex(0);
+                   setLocalImageUri(uri);
+                   setIsVideo(file.type.startsWith('video'));
+                   setOverlayText('');
+               }
+           };
+           input.click();
+           return;
+       }
+
        try {
            const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
            if (status !== 'granted') {
                Alert.alert("Permission needed", "Gallery access is required.");
                return;
            }
-           
-           // ⭐️ תיקון: הגבלנו לבחירת תמונה בודדת ופתחנו את החיתוך
            let result = await ImagePicker.launchImageLibraryAsync({
-              mediaTypes: ImagePicker.MediaTypeOptions.All,
+              mediaTypes: ['images', 'videos'],
               allowsMultipleSelection: false,
               allowsEditing: true, 
               quality: 0.8,
            });
-           
            if (!result.canceled && result.assets?.length > 0) {
                const first = result.assets[0];
-               setMediaAssets([first]); // שומרים רק אחת
+               setMediaAssets([first]); 
                setActiveMediaIndex(0);
                setLocalImageUri(first.uri);
                setIsVideo(first.type === 'video' || first.uri.endsWith('.mp4') || first.uri.endsWith('.mov'));
                setOverlayText('');
-               if (first.type === 'image' && first.width > 0 && first.height > 0) {
-                   setImageAspectRatio(first.width / first.height);
-               }
+               if (first.type === 'image' && first.width > 0 && first.height > 0) setImageAspectRatio(first.width / first.height);
            }
-       } catch (error) { 
-           console.error("[PostCreateModal] Media Picker Error:", error); 
-       }
+       } catch (error) { console.error("[PostCreateModal] Media Picker Error:", error); }
   };
 
   const toggleTextBg = () => setTextBgStyle((prev) => (prev + 1) % 3);
@@ -278,12 +318,12 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
       return 'transparent';
   };
 
+  const Wrapper = Platform.OS === 'web' ? View : KeyboardAvoidingView;
+  const wrapperProps = Platform.OS === 'web' ? { style: { flex: 1 } } : { behavior: Platform.OS === "ios" ? "padding" : "height", style: { flex: 1 } };
+
   return (
     <Modal visible={visible} transparent={true} animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView 
-        behavior={Platform.OS === "ios" ? "padding" : "height"} 
-        style={{ flex: 1 }}
-      >
+      <Wrapper {...wrapperProps}>
         <View style={localStyles.overlay}>
           <View style={[localStyles.mainContainer, { backgroundColor: isDark ? '#1C1C1E' : '#F9FAFB' }]}>
               
@@ -293,7 +333,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                           <Ionicons name="create" size={26} color={Data.brand.blue || '#007AFF'} />
                           <Text style={[localStyles.title, { color: isDark ? '#fff' : '#111' }]}>{postToEdit ? "Edit Kliq Feed" : "Kliq Feed 🤍"}</Text>
                       </View>
-                      <TouchableOpacity onPress={onClose} style={[localStyles.closeBtn, { backgroundColor: isDark ? '#333' : '#eee' }]}>
+                      <TouchableOpacity onPress={onClose} style={[localStyles.closeBtn, { backgroundColor: isDark ? '#333' : '#eee', zIndex: 10 }]}>
                           <Ionicons name="close" size={24} color={isDark ? '#ccc' : "#666"} />
                       </TouchableOpacity>
                   </View>
@@ -327,14 +367,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                                   <video src={localImageUri} style={{ width: '100%', height: '100%', objectFit: 'contain' }} controls playsInline />
                               ) : (
                                   <View style={localStyles.viewShotContainerVideo}>
-                                      <Video
-                                          source={{ uri: localImageUri }}
-                                          style={localStyles.imageCanvas}
-                                          useNativeControls={true}
-                                          resizeMode={ResizeMode.CONTAIN}
-                                          shouldPlay={false}
-                                          isLooping={true}
-                                      />
+                                      <PostVideoPreview uri={localImageUri} style={localStyles.imageCanvas} />
                                   </View>
                               )
                           ) : (
@@ -378,7 +411,6 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                               </ViewShot>
                           )}
                           
-                          {/* ⭐️ תיקון הפח האדום - מנקה עכשיו גם את הזיכרון */}
                           {!isEditingOverlay && (
                               <TouchableOpacity style={localStyles.removeMediaBtn} onPress={() => { 
                                   setLocalImageUri(null); 
@@ -401,7 +433,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                       </TouchableOpacity>
                   </View>
               ) : (
-                  <View style={[localStyles.bottomSheet, { backgroundColor: isDark ? '#1C1C1E' : '#f9f9f9', borderTopColor: isDark ? '#333' : '#eee' }]}>
+                  <View style={[localStyles.bottomSheet, { backgroundColor: isDark ? '#1C1C1E' : '#f9f9f9', borderTopColor: isDark ? '#333' : '#eee', zIndex: 200 }]}>
                     {isEditingOverlay ? (
                         <View style={localStyles.textToolsContainer}>
                             {!localImageUri && (
@@ -489,7 +521,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                                 </TouchableOpacity>
                                 
                                 <TouchableOpacity onPress={handleSubmit} disabled={isPosting} style={[localStyles.submitActionBtn, isPosting && { opacity: 0.6 }]}>
-                                    {isPosting ? <ActivityIndicator color="#fff" size="small" /> : <Text style={localStyles.submitActionText}>Share 🤍 </Text>}
+                                    {isPosting ? <ActivityIndicator color="#fff" size="small" /> : <Text style={localStyles.submitActionText}>{postToEdit ? "Save Changes" : "Share 🤍"}</Text>}
                                 </TouchableOpacity>
                             </View>
                         </View>
@@ -498,7 +530,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
               )}
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </Wrapper>
     </Modal>
   );
 }
@@ -511,12 +543,16 @@ const localStyles = StyleSheet.create({
     overlay: { 
         flex: 1, 
         backgroundColor: 'rgba(0,0,0,0.5)', 
-        justifyContent: 'flex-end' 
+        justifyContent: Platform.OS === 'web' ? 'center' : 'flex-end', 
+        paddingTop: Platform.OS === 'web' ? 20 : 0, 
     },
     mainContainer: { 
         borderTopLeftRadius: 30, 
         borderTopRightRadius: 30,
+        borderRadius: Platform.OS === 'web' ? 30 : 0,
         maxHeight: '95%',
+        width: Platform.OS === 'web' ? Math.min(width * 0.9, 500) : '100%', 
+        alignSelf: 'center',
         shadowColor: '#000', shadowOffset: { width: 0, height: -5 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 10,
         overflow: 'hidden',
         flex: 1
@@ -530,14 +566,14 @@ const localStyles = StyleSheet.create({
     title: { fontSize: 24, fontWeight: '900', letterSpacing: -0.5 },
     closeBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
     
-    scrollContainer: { flex: 1 },
+    scrollContainer: { flex: 1, zIndex: 1 },
     
     captionInput: { fontSize: 18, padding: 20, minHeight: 120, textAlignVertical: 'top' },
     captionInputShrunk: { minHeight: 40, paddingVertical: 10, fontSize: 14 }, 
     
-    captionDoneBar: { padding: 10, borderTopWidth: 1, alignItems: 'flex-end' },
+    captionDoneBar: { padding: 10, borderTopWidth: 1, alignItems: 'flex-end', zIndex: 50 },
     
-    mediaContainer: { width: '100%', alignItems: 'center', position: 'relative', paddingBottom: 20 },
+    mediaContainer: { width: '100%', alignItems: 'center', position: 'relative', paddingBottom: 20, zIndex: 2 },
     
     viewShotContainerDynamic: { width: width, backgroundColor: 'transparent', overflow: 'hidden', justifyContent: 'center' },
     
@@ -552,7 +588,7 @@ const localStyles = StyleSheet.create({
     
     removeMediaBtn: { position: 'absolute', top: 15, right: 15, backgroundColor: 'rgba(255,50,50,0.8)', padding: 10, borderRadius: 20, zIndex: 110 },
 
-    bottomSheet: { paddingVertical: 15, borderTopWidth: 1, minHeight: 70 },
+    bottomSheet: { paddingVertical: 15, borderTopWidth: 1, minHeight: 70, zIndex: 200 },
     
     textToolsContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 10, paddingBottom: Platform.OS === 'android' ? 20 : 0 },
     toolBtn: { alignItems: 'center', justifyContent: 'center' },
@@ -560,19 +596,19 @@ const localStyles = StyleSheet.create({
     sizeControls: { flexDirection: 'row', alignItems: 'center', borderRadius: 25, paddingHorizontal: 5 },
     sizeBtn: { padding: 8 },
     sizeLabel: { fontSize: 16, fontWeight: 'bold', marginHorizontal: 5, minWidth: 24, textAlign: 'center' },
-    inlineDoneBtn: { backgroundColor: Data.brand.blue || '#007AFF', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 20 },
+    inlineDoneBtn: { backgroundColor: Data.brand.blue || '#007AFF', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 20, zIndex: 250 },
     inlineDoneBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
 
-    mainTools: { paddingTop: 5 },
+    mainTools: { paddingTop: 5, zIndex: 210 },
     colorPicker: { marginBottom: 15, paddingHorizontal: 15 },
     colorDot: { width: 34, height: 34, borderRadius: 17, marginRight: 10, borderWidth: 2 },
 
-    dock: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, paddingTop: 10, borderTopWidth: 1 },
+    dock: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, paddingTop: 10, borderTopWidth: 1, zIndex: 220 },
     dockItem: { alignItems: 'center', width: 60 },
     dockIconCircle: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center', marginBottom: 4 },
     dockBorder: { borderWidth: 1, elevation: 2 },
     dockLabel: { fontSize: 10, fontWeight: '600' },
     
-    submitActionBtn: { backgroundColor: Data.brand.blue || '#007AFF', marginLeft: 'auto', paddingHorizontal: 16, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
+    submitActionBtn: { backgroundColor: Data.brand.blue || '#007AFF', marginLeft: 'auto', paddingHorizontal: 16, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center', zIndex: 300, cursor: 'pointer' },
     submitActionText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
 });

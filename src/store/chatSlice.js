@@ -176,10 +176,10 @@ export const createChatSlice = (set, get) => ({
         const events = [
             'messageDeleted', 'messageEdited', 'callError',
             'userOffline', 'signal', 'incomingCall',
-            'callDeclined', 'callEnded',
+            'callDeclined', 'callEnded', 
+            'message-reaction-added', 'message-reaction-removed' // ⭐️ אלו חייבים להיות כאן
         ];
         events.forEach(ev => socket.off(ev));
-
         socket.on('messageDeleted', (data) => {
             const msgId = String(data.id || data.messageId);
             const chatId = String(data.chatId);
@@ -273,7 +273,40 @@ export const createChatSlice = (set, get) => ({
         socket.on('userOffline', () => {
             set({ callStatus: 'error', callError: 'The user is currently offline.' });
         });
-    },
+
+        // ⭐️ מאזינים חדשים: סנכרון אימוג'ים בזמן אמת בצ'אט ⭐️
+        socket.on('message-reaction-added', (data) => {
+            const chatId = String(data.groupId || data.chatId);
+            set(state => {
+                const history = state.chatHistory[chatId] || [];
+                return {
+                    chatHistory: {
+                        ...state.chatHistory,
+                        [chatId]: history.map(m => String(m.id) === String(data.messageId) 
+                            ? { ...m, reactions: { ...(m.reactions || {}), [data.emoji]: { count: (m.reactions?.[data.emoji]?.count || 0) + 1, users: [...(m.reactions?.[data.emoji]?.users || []), data.userId] } } } 
+                            : m
+                        )
+                    }
+                };
+            });
+        });
+
+        socket.on('message-reaction-removed', (data) => {
+            const chatId = String(data.groupId || data.chatId);
+            set(state => {
+                const history = state.chatHistory[chatId] || [];
+                return {
+                    chatHistory: {
+                        ...state.chatHistory,
+                        [chatId]: history.map(m => String(m.id) === String(data.messageId)
+                            ? { ...m, reactions: { ...(m.reactions || {}), [data.emoji]: { count: Math.max(0, (m.reactions?.[data.emoji]?.count || 1) - 1), users: (m.reactions?.[data.emoji]?.users || []).filter(id => id !== data.userId) } } }
+                            : m
+                        )
+                    }
+                };
+            });
+        });
+    }, // <--- סוף הפונקציה
 
     disconnectSocket: () => {
         if (chatService && typeof chatService.disconnect === 'function') {
@@ -528,11 +561,23 @@ export const createChatSlice = (set, get) => ({
                 else if (filename.endsWith('.mov')) type = 'video/quicktime';
                 else if (filename.endsWith('.gif')) type = 'image/gif';
 
-                formData.append('file', {
-                    uri: attachmentUri,
-                    name: filename,
-                    type,
-                });
+                // [FIX] Web needs a real Blob in FormData — the {uri,name,type}
+                // object literal is the React Native native format and silently
+                // fails to produce a valid multipart part in browsers. Mirrors
+                // the same Platform.OS branch already proven in useAppStore.js's
+                // uploadFile().
+                if (Platform.OS === 'web') {
+                    const fileResponse = await fetch(attachmentUri);
+                    if (!fileResponse.ok) throw new Error('Could not read local file.');
+                    const blob = await fileResponse.blob();
+                    formData.append('file', blob, filename);
+                } else {
+                    formData.append('file', {
+                        uri: attachmentUri,
+                        name: filename,
+                        type,
+                    });
+                }
 
                 const response = await fetch(`${API_BASE_URL}/upload/single`, {
                     method: 'POST',
@@ -1459,12 +1504,21 @@ export const createChatSlice = (set, get) => ({
         }
     },
 
-    matchFound: (roomId, partnerId) => {
+    matchFound: async (roomId, partnerId) => {
         set({
             isRouletteSearching: false,
             rouletteStatusMessage: `Match found with ${partnerId}!`,
             currentCallId: String(roomId),
+            currentVoiceRoomId: String(roomId), // ⭐️ כדי שה-UI יבין שאנחנו בשיחה
         });
+
+        // 1. הפעלת הסטרים והכנת ה-Peer Connection כדי שהוידאו/קול יעברו
+        const localStream = await get().startLocalStream(false);
+        if (localStream) {
+            get().setupPeerConnection(partnerId, false);
+        }
+
+        // 2. הצטרפות לחדר בשרת
         get().joinVoiceRoom(roomId);
 
         if (get().rouletteTimerId) clearTimeout(get().rouletteTimerId);

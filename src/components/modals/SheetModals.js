@@ -107,7 +107,7 @@ const TrendPlaceholderView = ({ title, subtitle, icon, color, isDark, onClose, o
 
 export const SecondSheet = ({ 
     sheet, onClose, onThird, onFourth, onFifth, 
-    onDeepLink, getSettingsItems, getSearchItems, getIconGrid, 
+    onDeepLink, getSearchItems, getIconGrid, 
     openVoiceCall, openVideoCall, openVibeCheck, onOpenAvatar, openDeletionLink,
     onStartImageUpload, setThirdSheet, setFourthSheet, setFifthSheet,
     setProfilePeek, setSecondSheet 
@@ -288,19 +288,12 @@ export const SecondSheet = ({
             );
         }
 
-        if (sheet.source === 'SettingsGeneric') {
-            const items = sheet.source === 'SettingsGeneric' ? getSettingsItems() : getSearchItems(sheet.source); 
-            return (
-                <View style={localStyles.scrollContainer}>
-                    <Text style={[globalStyles.h2, localStyles.bottomTitle, { color: isDark ? '#fff' : '#000' }]}>{title}</Text>
-                    <ScrollView showsVerticalScrollIndicator={false}>
-                        <View style={{ paddingBottom: 40 }}>
-                            {items.map((item, i) => <SettingItem key={i} item={item} onPress={() => handleNavigation(item)} isDark={isDark} />)}
-                        </View>
-                    </ScrollView>
-                </View>
-            );
-        }
+        // [ARCH FIX] 'SettingsGeneric' branch removed — confirmed unreachable.
+        // Nothing in the app ever calls setSecondSheet({source:'SettingsGeneric'});
+        // the only code that used to set this value routed through setThirdSheet
+        // instead (a different sheet level entirely, whose <ThirdSheet> component
+        // has no knowledge of this source anyway). Depended on the now-removed
+        // getSettingsItems() from sheetConfig.js.
 
         if (sheet.source === 'AI_REC_INFO') return <View style={localStyles.scrollContainer}><Text style={[globalStyles.h2, localStyles.aiTitle, { color: isDark ? '#fff' : '#000' }]}>{sheet.title}</Text><Text style={[globalStyles.p, { color: isDark ? '#ccc' : '#333' }]}>{sheet.body}</Text></View>;
         

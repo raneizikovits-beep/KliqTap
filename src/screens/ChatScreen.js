@@ -5,7 +5,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from '
 import {
   View, Text, TouchableOpacity, TextInput,
   KeyboardAvoidingView, Platform, SafeAreaView,
-  StyleSheet, FlatList, Alert, ActivityIndicator, Image, Modal
+  StyleSheet, FlatList, Alert, ActivityIndicator, Image, Modal, RefreshControl
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -33,7 +33,7 @@ async function _submitSecurityReport(reportedId, reason, token) {
 // ─────────────────────────────────────────────
 // MessageBubble
 // ─────────────────────────────────────────────
-const MessageBubble = memo(({ message, currentUserId, onUserPress, onLongPress, onImagePress }) => {
+const MessageBubble = memo(({ message, currentUserId, onUserPress, onLongPress, onImagePress, isReactionOpen, onToggleReactions }) => {
   const isMine    = String(message.sender?.id) === String(currentUserId);
   const isDeleted = message.deleted  || message.isDeleted;
   const isEdited  = message.edited   || message.isEdited;
@@ -51,14 +51,31 @@ const MessageBubble = memo(({ message, currentUserId, onUserPress, onLongPress, 
 
   return (
     <TouchableOpacity
-      onLongPress={() => !isDeleted && onLongPress(message, isMine)}
-      delayLongPress={350}
-      activeOpacity={0.85}
-      style={[
-        localStyles.messageContainer,
-        isMine ? localStyles.messageContainerMine : localStyles.messageContainerTheirs,
-      ]}
-    >
+        onPress={() => isReactionOpen && onToggleReactions()} 
+        onLongPress={() => !isDeleted && onLongPress(message, isMine)}
+        delayLongPress={350}
+        activeOpacity={0.85}
+        style={[
+          localStyles.messageContainer,
+          isMine ? localStyles.messageContainerMine : localStyles.messageContainerTheirs,
+        ]}
+      >
+        {/* ⭐️ סרגל האימוג'ים */}
+        {isReactionOpen && (
+            <View style={localStyles.reactionsBar}>
+                {['❤️', '😂', '🔥', '👏', '😢', '😍'].map(emj => (
+                    <TouchableOpacity key={emj} onPress={() => { chatService.addReaction(message.id, emj, message.groupId); onToggleReactions(); }}>
+                        <Text style={{ fontSize: 20 }}>{emj}</Text>
+                    </TouchableOpacity>
+                ))}
+                {/* ⭐️ פלוס למקלדת */}
+                <TouchableOpacity onPress={() => Alert.alert("Keyboard", "Native keyboard triggered here")}>
+                    <Ionicons name="add-circle" size={24} color="#666" />
+                </TouchableOpacity>
+            </View>
+        )}
+        
+        {/* ... (הבועה הקיימת נשארת) ... */}
       <View style={[
         localStyles.bubble,
         isMine ? localStyles.bubbleMine : localStyles.bubbleTheirs,
@@ -110,6 +127,11 @@ const MessageBubble = memo(({ message, currentUserId, onUserPress, onLongPress, 
         )}
 
         <View style={localStyles.metaRow}>
+          {/* ⭐️ כפתור אימוג'י חדש */}
+          <TouchableOpacity onPress={onToggleReactions} style={{ marginRight: 8 }}>
+            <Ionicons name="heart-outline" size={14} color={isMine ? '#fff' : '#666'} />
+          </TouchableOpacity>
+
           <Text style={[localStyles.timeText, isMine && { color: 'rgba(255,255,255,0.65)' }]}>
             {time}
             {isEdited && !isDeleted ? ' · edited' : ''}
@@ -218,7 +240,8 @@ export default function ChatScreen({ navigation }) {
   const [replyingTo,     setReplyingTo]     = useState(null); 
   const [attachmentUri,  setAttachmentUri]  = useState(null); 
   const [isCalling,      setIsCalling]      = useState(false);
-  const [viewingImage,   setViewingImage]   = useState(null); // ⭐️ סטייט לתמונה במסך מלא
+  const [viewingImage,   setViewingImage]   = useState(null); 
+  const [reactionBarId,  setReactionBarId]  = useState(null); // ⭐️ סטייט לאימוג'י
   const [isSavingImage,  setIsSavingImage]  = useState(false);
   
   const [isLoadingMore,  setIsLoadingMore]  = useState(false);
@@ -360,7 +383,7 @@ export default function ChatScreen({ navigation }) {
             return;
         }
         const result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ImagePicker.MediaTypeOptions.All, 
+            mediaTypes: ['images', 'videos'], 
             quality: 0.8,
         });
         if (!result.canceled && result.assets && result.assets.length > 0) {
@@ -545,15 +568,16 @@ export default function ChatScreen({ navigation }) {
   }, [resolveCallTarget, startCall, setVideoModalOpen]);
 
   const renderItem = useCallback(({ item }) => (
-    <MessageBubble
+   <MessageBubble
       message={item}
       currentUserId={user?.id}
       onUserPress={setProfilePeekUser}
       onLongPress={handleLongPressMessage}
-      onImagePress={setViewingImage} // 👈 חיבור לתצוגה המלאה
+      onImagePress={setViewingImage}
+      isReactionOpen={reactionBarId === item.id} // ⭐️
+      onToggleReactions={() => setReactionBarId(reactionBarId === item.id ? null : item.id)} // ⭐️
     />
-  ), [user?.id, setProfilePeekUser, handleLongPressMessage]);
-
+  ), [user?.id, setProfilePeekUser, handleLongPressMessage, reactionBarId]);
   const canSend = messageText.trim().length > 0 || attachmentUri;
 
   return (
@@ -815,4 +839,15 @@ const localStyles = StyleSheet.create({
     width: '100%', height: '80%',
     resizeMode: 'contain',
   },
+  reactionsBar: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    padding: 8,
+    borderRadius: 20,
+    marginBottom: 5,
+    gap: 10,
+    alignSelf: 'center',
+    borderWidth: 1,
+    borderColor: '#eee'
+  }
 });

@@ -4,6 +4,7 @@
 import { setupPushNotifications } from './src/services/notificationSetup'; 
 import * as React from "react";
 import { ActivityIndicator, Text, View, Platform, StyleSheet, useWindowDimensions } from "react-native";
+import { configureGoogleSignIn } from './src/utils/googleAuth'; // תיקון הייבוא
 
 // --- KliqMind Web Fix: Polyfill for setNativeProps ---
 if (Platform.OS === 'web') {
@@ -69,7 +70,6 @@ function AppContent() {
     const createPulse = useAppStore(state => state.createPulse);
     const user = useAppStore(state => state.user);
     
-    // ⭐️ שימוש במשתנים החדשים מהפרימיום ⭐️
     const premiumModalOpen = useAppStore(state => state.premiumModalOpen);
     const setPremiumModalOpen = useAppStore(state => state.setPremiumModalOpen);
     
@@ -77,11 +77,10 @@ function AppContent() {
         if (loadAuthAndMotivation) {
             loadAuthAndMotivation(); 
             
-      const hasUser = useAppStore.getState().user;
-      setupPushNotifications({ isAuthenticated: !!hasUser }).catch(err => {
-      if (__DEV__) console.warn("Push setup failed during App initialization:", err);
-    });
-
+            const hasUser = useAppStore.getState().user;
+            setupPushNotifications({ isAuthenticated: !!hasUser }).catch(err => {
+                if (__DEV__) console.warn("Push setup failed during App initialization:", err);
+            });
         }
     }, [loadAuthAndMotivation]);
 
@@ -128,7 +127,6 @@ function AppContent() {
             
             <ProfilePeekModal />
 
-            {/* ⭐️ הוספת מודאל הפרימיום לכל עמוד ⭐️ */}
             <PremiumUpgradeSheet 
                 visible={premiumModalOpen} 
                 onClose={() => setPremiumModalOpen(false)} 
@@ -140,6 +138,11 @@ function AppContent() {
 export default function App() {
   const { width } = useWindowDimensions();
   const isDesktopWeb = Platform.OS === 'web' && width > 768;
+
+  // ⭐️ הגדרת Google Sign-in מותאמת לסביבה ⭐️
+  React.useEffect(() => {
+    configureGoogleSignIn();
+  }, []);
 
   useAppUpdate();
 

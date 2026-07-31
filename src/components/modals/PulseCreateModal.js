@@ -1,25 +1,7 @@
 // client/src/components/modals/PulseCreateModal.js
-// ⭐️ V6.0 KLIQMIND PRODUCTION: Web Publishing Fix + Silent-Fail Guards
-//
-// CRITICAL FIXES IN THIS VERSION:
-// [FIX-1] Web (Chrome) couldn't publish text-only canvas pulses/posts:
-//         - ViewShot doesn't run on web → finalUri stayed null
-//         - 'magic' & 'feed' branches required finalUri → silently did nothing
-//         - 'pulse' branch sent text only, which worked, but Magic/Feed didn't.
-//         New behavior: on web, text is sent directly without media; if user
-//         picked Magic/Feed without uploading media on web, they get a clear
-//         warning instead of a fake success toast.
-//
-// [FIX-2] Defensive guards: if store actions are missing (createPulseAction,
-//         createPost, PulseService.magicUpload), user gets a real error instead
-//         of a fake success toast.
-//
-// [FIX-3] setIsInternalPosting(false) is now in finally{} so it always releases.
-//         Before, an error in mid-flight could leave the button frozen.
-//
-// All existing functionality and styles are preserved 100%.
+// ⭐️ V6.0 KLIQMIND PRODUCTION: Web Publishing Fix + Silent-Fail Guards + Expo Video Upgrade
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, memo } from 'react';
 import { 
     Modal, View, Text, TouchableOpacity, 
     TextInput, Image, ActivityIndicator, 
@@ -30,11 +12,11 @@ import ViewShot from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker'; 
 import Toast from 'react-native-toast-message'; 
-import { Video } from 'expo-av'; 
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
 import { brand } from '../../constants/data';
 import * as PulseService from '../../store/pulse.service';
 import { useAppStore } from '../../store/useAppStore'; 
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { trackEvent } from '../../utils/analytics';
 
 
 const { width, height } = Dimensions.get('window');
@@ -70,6 +52,28 @@ const TREND_TAGS = [
     "#FoodPorn", "#SunsetLover", "#CodingLife", 
     "#WeekendMood", "#FreshFit", "#MusicHeals"
 ];
+
+/**
+ * 🆕 PulseVideoPreview Component (expo-video integration)
+ * רכיב עזר להצגת הווידאו המצורף ב-Pulse בבטחה
+ */
+const PulseVideoPreview = memo(({ uri, style }) => {
+    const player = useVideoPlayer(uri, (p) => {
+        p.loop = true;
+        p.muted = true;
+        p.play();
+    });
+
+    return (
+        <VideoView
+            style={style}
+            player={player}
+            allowsFullscreen={false}
+            allowsPictureInPicture={false}
+            contentFit="cover"
+        />
+    );
+});
 
 export function PulseCreateModal({ visible, onClose, imageUri, isPosting, user }) {
   
@@ -142,10 +146,7 @@ export function PulseCreateModal({ visible, onClose, imageUri, isPosting, user }
       }
   }, [visible, imageUri, pan]);
 
-  // ════════════════════════════════════════════════════════════════
-  // [FIX-1, FIX-2, FIX-3] Web Publishing + Silent-Fail Guards
-  // ════════════════════════════════════════════════════════════════
-const handleSubmit = async () => {
+  const handleSubmit = async () => {
     if (isPosting || isInternalPosting) return;
     Keyboard.dismiss();
 
@@ -165,14 +166,12 @@ const handleSubmit = async () => {
              if (textToSend.length > 0 && viewShotRef.current) {
                  try {
                     finalUri = await viewShotRef.current.capture();
-                    // ⭐️ תיקון: הטקסט נצרב בתמונה, נשלח רווח ריק כדי למנוע כפילות למטה
                     textToSend = ' '; 
                  } catch (capErr) {
                     console.warn("[PulseCreateModal] ViewShot capture failed:", capErr?.message);
                  }
              }
         } else if (Platform.OS === 'web' && !finalUri && !isVideo) {
-            // ⭐️ תיקון לדפדפן: יצירת תמונת רקע וירטואלית כדי שהשרת יקבל את הפוסט
             try {
                 if (typeof document !== 'undefined') {
                     const canvas = document.createElement('canvas');
@@ -196,7 +195,6 @@ const handleSubmit = async () => {
             return; 
         }
         
-        // 👇 הדיווח הראשי: מודד מה סוג התוכן שנשלח עכשיו (מג'יק / פיד / פולס)
         trackEvent('content_published_modal', { postType: postType, isVideo: isVideo }); 
 
         if (postType === 'magic') {
@@ -248,7 +246,7 @@ const handleSubmit = async () => {
               return;
           }
           let result = await ImagePicker.launchCameraAsync({ 
-              mediaTypes: ImagePicker.MediaTypeOptions.All, 
+              mediaTypes: ['images', 'videos'], 
               allowsEditing: false, 
               quality: 0.8,
               videoMaxDuration: 60
@@ -266,7 +264,7 @@ const handleSubmit = async () => {
   const handlePickImage = async () => {
        try {
            let result = await ImagePicker.launchImageLibraryAsync({
-              mediaTypes: ImagePicker.MediaTypeOptions.All, 
+              mediaTypes: ['images', 'videos'], 
               allowsEditing: false, 
               quality: 0.8,
            });
@@ -351,14 +349,7 @@ const handleSubmit = async () => {
                   >
                       {localImageUri ? (
                           isVideo ? (
-                             <Video 
-                                 source={{ uri: localImageUri }}
-                                 style={styles.fullMedia}
-                                 resizeMode="cover"
-                                 isLooping
-                                 shouldPlay
-                                 isMuted
-                             />
+                             <PulseVideoPreview uri={localImageUri} style={styles.fullMedia} />
                           ) : (
                              <Image source={{ uri: localImageUri }} style={styles.fullMedia} resizeMode="contain" />
                           )
@@ -410,19 +401,6 @@ const handleSubmit = async () => {
                              style={[styles.editingOverlay, { zIndex: 100 }]}
                              onStartShouldSetResponder={() => true}
                          >
-                             <TextInput
-                                 style={[styles.overlayInput, { color: textColor, fontSize: Math.min(24, textSize), backgroundColor: getBgColor(), fontFamily: FONTS[fontIndex], minWidth: 150 }]}
-                                 placeholder="Type on video..."
-                                 placeholderTextColor="rgba(255,255,255,0.6)"
-                                 multiline autoFocus
-                                 value={text}
-                                 onChangeText={setText}
-                             />
-                         </View>
-                      )} 
-                      
-                      {isVideo && isEditingText && (
-                         <View style={styles.editingOverlay}>
                              <TextInput
                                  style={[styles.overlayInput, { color: textColor, fontSize: Math.min(24, textSize), backgroundColor: getBgColor(), fontFamily: FONTS[fontIndex], minWidth: 150 }]}
                                  placeholder="Type on video..."

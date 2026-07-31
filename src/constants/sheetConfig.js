@@ -1,42 +1,24 @@
 // client/src/constants/sheetConfig.js
 import * as Data from './data';
 
-// --- Settings Items Generator ---
-export const getSettingsItems = (user) => [
-    { type: 'header', title: 'Account & Profile' },
-    { type: 'item', icon: '📝', title: 'Edit Profile', body: 'Name, username, bio, avatar, gender', next: 'third' },
-    { type: 'item', icon: '🔗', title: 'Linked Accounts', body: 'Google, Apple, Facebook, etc.', next: 'third' },
-    { type: 'item', icon: '🔑', title: 'Security & Access', body: 'Password, Two-Factor Auth, sessions', next: 'fourth' },
-
-    { type: 'header', title: 'Social & Connections' },
-    { type: 'item', icon: '👁️', title: 'Privacy Control', body: 'Who can see your posts and profile', next: 'third' },
-    { type: 'item', icon: '🤫', title: 'Muted & Hidden Accounts', body: 'Manage who you don\'t see', next: 'third' },
-    { type: 'item', icon: '🔇', title: 'Blocked Users', body: 'Manage users you have blocked', next: 'third' },
-    { type: 'item', icon: '🤝', title: 'Follower Requests', body: 'Approve or deny new followers', next: 'third' },
-    { type: 'item', icon: '✉️', title: 'Direct Messages', body: 'Control who can message you', next: 'third' },
-    
-    { type: 'header', title: 'App & Experience' },
-    { type: 'item', icon: '🔔', title: 'Notifications', body: 'Push, email, and in-app alerts', next: 'third' },
-    { type: 'item', icon: '🎨', title: 'Appearance', body: 'Theme (Light/Dark), text size, font', next: 'fourth' },
-    { type: 'item', icon: '🗺️', title: 'Location Settings', body: 'Manage GPS access and virtual travel location', next: 'third' }, 
-    { type: 'item', icon: '📸', title: 'Vibe Check Camera', body: 'Analyze your mood and share as a Story.', actionType: 'openVibeCheck' }, 
-    
-    { type: 'header', title: 'Support & Data' },
-    { type: 'item', icon: '🗄️', title: 'Manage Data', body: 'Privacy Policy, Terms of Service, Data History', next: 'third:ManageData' }, 
-    { type: 'item', icon: '🚩', title: 'Report a Problem', body: 'Send feedback or report a bug', next: 'third' },
-    { type: 'item', icon: '🧾', title: 'Download My Data (GDPR)', body: 'Export a copy of your personal data', next: 'fifth:DataExport' },
-    { type: 'item', icon: '🚪', title: 'Logout', body: 'Sign out of this session', next: 'fifth:Logout' }, 
-    { 
-        type: 'item', 
-        icon: '🗑️', 
-        title: 'Delete Account & Data', 
-        body: 'Permanently remove your KliqTap account.', 
-        actionType: 'openDeletionLink' 
-    },
-
-    { type: 'header', title: 'About' },
-    { type: 'item', icon: 'ℹ️', title: Data.ABOUT_TITLE, body: Data.ABOUT_BODY, next: 'third' },
-];
+// [ARCH FIX] getSettingsItems() removed — confirmed 100% dead code via full
+// call-chain trace:
+//   • SettingsScreen.js (V6.0) is entirely self-contained — every row (incl.
+//     Logout) is handled internally now. It calls onNavigate exactly once in
+//     the whole file, for { actionType: 'openVibeCheck' }. Nothing else ever
+//     reaches AppModals.js's handleSettingsNav.
+//   • The one remaining fallback in handleSettingsNav that used to route here
+//     (source: 'SettingsGeneric') sent it to <ThirdSheet>, which has no
+//     'SettingsGeneric'/getSettingsItems awareness at all — it would have
+//     rendered a blank screen (just `sheet.items || []`) even if reached.
+//   • Nothing anywhere calls setSecondSheet({source:'SettingsGeneric'}), so
+//     SecondSheet's own (correctly-written) getSettingsItems() branch in
+//     SheetModals.js was equally unreachable.
+// This function contained a latent bug (the 'fifth' routing collapsed
+// 'fifth:DataExport' and 'fifth:Logout' into the same destination) that
+// never affected real users because nothing could reach it. Removed at the
+// root along with its unreachable call sites in AppRoot.js, AppModals.js,
+// and SheetModals.js, rather than patched in place.
 
 // --- Search Items Generator ---
 export const getSearchItems = (currentTab) => {

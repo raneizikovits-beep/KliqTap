@@ -1,7 +1,5 @@
-// DanceChallenge.js — Production v4.0
-// A dance-challenge recorder: learn a trending dance from the reference video on
-// top, record yourself dancing below, get a live "move match" score, add FX, and
-// publish to Feed or Pulse.
+// DanceChallenge.js — Production v5.0
+// ✅ v5.0: Duration picker (3/4/5 min), Save to Camera Roll, quality: 720p, modern design
 // 🆕 Audio FX (Echo / Reverb / Hall / Harmony / Pitch) baked on the take
 // 🆕 Co-Dancer: invite a friend to a real-time WebRTC dance duet
 // 🆕 Publish to Feed (→ Profile) or Pulse, with a caption
@@ -23,12 +21,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
 import { WebView } from 'react-native-webview';
-import { Video } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
 
 import { useAudioFX } from './useAudioFX';
 import { useCoSinger } from './useCoSinger';
-import * as api from '../../store/api';   // 👈 your existing API wrapper (auth + FormData)
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import * as MediaLibrary from 'expo-media-library'; // ✅ save to camera roll
+import * as api from '../../store/api';
+import { trackEvent } from '../../utils/analytics';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -61,6 +60,13 @@ const INTENSITY_STOPS = [
   { label: 'LOW', value: 0.35 },
   { label: 'MED', value: 0.6  },
   { label: 'MAX', value: 0.9  },
+];
+
+// ✅ v5.0: duration picker — let the user choose before dancing
+const DURATION_OPTIONS = [
+  { label: '3 MIN', secs: 180 },
+  { label: '4 MIN', secs: 240 },
+  { label: '5 MIN', secs: 300 },
 ];
 
 const SYNC_EVENTS = [
@@ -147,6 +153,30 @@ const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   </View>
 );
 
+// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
+// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
+const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+
+  if (Platform.OS === 'web') {
+    return (
+      <video
+        src={uri}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', top: 0, left: 0 }}
+        autoPlay
+        loop
+        playsInline
+      />
+    );
+  }
+
+  return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 // ─── Component ────────────────────────────────────────────────────────────────
 export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }) => {
   const [hasPermission, setHasPermission] = useState(null);
@@ -159,14 +189,15 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   const [syncPeak,      setSyncPeak]      = useState(0);
   const [syncEvent,     setSyncEvent]     = useState(null);
 
-  // 🆕 v4.0 state
+  // 🆕 v4.0 / v5.0 state
   const [selectedFX,  setSelectedFX]  = useState('dry');
   const [fxIntensity, setFxIntensity] = useState(0.6);
-  const [mode,        setMode]        = useState('solo'); // 'solo' | 'duet'
+  const [mode,        setMode]        = useState('solo');
   const [joinCode,    setJoinCode]    = useState('');
   const [caption,     setCaption]     = useState('');
-  const [publishTo,   setPublishTo]   = useState('feed'); // 'feed' | 'pulse'
+  const [publishTo,   setPublishTo]   = useState('feed');
   const [posting,     setPosting]     = useState(false);
+  const [maxDuration, setMaxDuration] = useState(240); // ✅ 4 min default
 
   const { FX_PRESETS, processRecording, processing } = useAudioFX();
   const co = useCoSinger(supabase);
@@ -258,7 +289,7 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     setSyncScore(50);
     setSyncPeak(50);
     try {
-      const data = await cameraRef.current.recordAsync({ maxDuration: 60 });
+      const data = await cameraRef.current.recordAsync({ maxDuration, quality: '720p' }); // ✅ user-chosen duration + quality
       if (data?.uri) {
         rawDuetRef.current = data.uri;                                       // keep raw
         const fxUri = await processRecording(data.uri, selectedFX, fxIntensity); // bake FX
@@ -295,6 +326,22 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
       Animated.spring(layoutAnim,  { toValue: 1,    useNativeDriver: true, tension: 300 }),
     ]).start();
     setLayoutIdx((layoutIdx + 1) % LAYOUT_MODES.length);
+  };
+
+  // ✅ v5.0 — save dance to Camera Roll (TikTok-style)
+  const saveToCameraRoll = async () => {
+    if (!recordedDuet) return;
+    const { status } = await MediaLibrary.requestPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Allow media access to save to your Camera Roll.');
+      return;
+    }
+    try {
+      await MediaLibrary.saveToLibraryAsync(recordedDuet);
+      Alert.alert('Saved! 📱', 'Your dance has been saved to your Camera Roll.');
+    } catch (e) {
+      Alert.alert('Error', 'Could not save the video. Please try again.');
+    }
   };
 
   // 🆕 duet mode toggles
@@ -363,7 +410,7 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
           </Animated.View>
 
           <View style={styles.previewVideoWrap}>
-            <Video source={{ uri: recordedDuet }} style={StyleSheet.absoluteFill} resizeMode="cover" shouldPlay isLooping />
+            <PreviewVideo uri={recordedDuet} /> {/* 👈 שימוש ב-PreviewVideo במקום Video */}
             <View style={[styles.syncOverlay, { borderColor: `${rating.color}44` }]}>
               <Text style={styles.syncOverlayLabel}>PEAK SYNC</Text>
               <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{syncPeak}%</Text>
@@ -412,6 +459,11 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
             <TouchableOpacity style={styles.retakeBtn} onPress={handleRetake} disabled={posting}>
               <Ionicons name="refresh" size={22} color="#fff" />
               <Text style={styles.btnText}>Retake</Text>
+            </TouchableOpacity>
+            {/* ✅ v5.0: Save to Camera Roll */}
+            <TouchableOpacity style={styles.saveBtn} onPress={saveToCameraRoll} disabled={posting}>
+              <Ionicons name="download-outline" size={20} color="#fff" />
+              <Text style={styles.btnText}>Save</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.postBtn, { backgroundColor: rating.color }, posting && { opacity: 0.7 }]}
@@ -594,6 +646,19 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
                       intensity={fxIntensity}
                       onIntensity={setFxIntensity}
                     />
+                    {/* ✅ v5.0: duration picker */}
+                    <View style={styles.durationRow}>
+                      <Ionicons name="timer-outline" size={12} color="rgba(255,255,255,0.5)" />
+                      {DURATION_OPTIONS.map(opt => (
+                        <TouchableOpacity
+                          key={opt.secs}
+                          style={[styles.durChip, maxDuration === opt.secs && styles.durChipOn]}
+                          onPress={() => setMaxDuration(opt.secs)}
+                        >
+                          <Text style={[styles.durText, maxDuration === opt.secs && styles.durTextOn]}>{opt.label}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
                   </View>
                 )}
 
@@ -733,8 +798,16 @@ const styles = StyleSheet.create({
   targetText: { color: '#9A9AA8', fontSize: 13, fontWeight: '800' },
   targetTextOn: { color: '#fff' },
 
-  previewFooter: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 16, gap: 10 },
+  previewFooter: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 16, gap: 8 },
   retakeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 8, borderWidth: 1, borderColor: '#252730' },
+  // ✅ v5.0: save to Camera Roll
+  saveBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 6, borderWidth: 1, borderColor: '#252730' },
+  // ✅ v5.0: duration picker
+  durationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  durChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: '#252730' },
+  durChipOn: { backgroundColor: 'rgba(255,0,110,0.22)', borderColor: '#FF006E' },
+  durText: { color: '#666', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
+  durTextOn: { color: '#FF006E' },
   btnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   postBtn: { flex: 1.4, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 22, gap: 8 },
   postBtnText: { fontSize: 15, fontWeight: '900' },

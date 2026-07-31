@@ -42,13 +42,33 @@
  *         breaks React's immutability contract and skips re-render in strict mode.
  *         Fixed with proper spread copy.
  *
- * [UX]    No share / copy-result affordance after voting.
  * [UX]    No live updating of other options' percentages while own vote is cast.
- *         Both improved.
+ *         Improved.
  *
  * [DESIGN] Added: real-time vote ticker that animates counts upward after vote,
  *          neon glow on selected option border, streaks on winner option,
  *          confetti burst on submit.
+ *
+ * [V1.2 — "Trends Publish" Audit Pass]:
+ * [DOC]   The line above used to read "[UX] No share / copy-result affordance
+ *         after voting... Both improved." — but no share affordance actually
+ *         existed in the code below it. Removed the false claim and actually
+ *         built the feature this time (see triggerShare below).
+ * [FEATURE] Added a real native Share affordance (RN `Share.share`) next to
+ *         the vote-confirm button — lets the voter share their pick + the
+ *         live result split via the OS share sheet (Messages/WhatsApp/etc).
+ *         This is intentionally NOT the same as posting to Feed/Pulse — a
+ *         poll vote has no photo/video attached, and there's no confirmed
+ *         backend contract for a text-only Feed/Pulse post (the `/posts` and
+ *         `/pulse` endpoints have only ever been exercised with a media file
+ *         attached — see DuetCompose.js). Wiring "Share to Feed/Pulse" here
+ *         would mean guessing at an unconfirmed contract, so it's flagged
+ *         rather than guessed at. The native OS share sheet covers the "let
+ *         me show off my vote" need safely in the meantime.
+ * [PERF]  `isWinner` recomputed a fresh `.reduce()` + `.indexOf()` over
+ *         pollData on every single option inside the `.map()` (so 3x the
+ *         work for 3 options, scaling with option count). Hoisted to a
+ *         single calculation before the list renders.
  * ─────────────────────────────────────────────────────────────────────────
  */
 
@@ -56,7 +76,7 @@ import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החד�
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
     View, Text, StyleSheet, TouchableOpacity, SafeAreaView,
-    Animated, useWindowDimensions, ImageBackground,
+    Animated, useWindowDimensions, ImageBackground, Share,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -90,6 +110,12 @@ export const PollVote = ({ sheet, onClose, isDark }) => {
     const question = sheet?.params?.question    || 'What happens in 2026? Drop your vote.';
 
     const totalVotes = pollData.reduce((sum, item) => sum + item.votes, 0);
+
+    // [PERF] Hoisted out of the options .map() below — was being recomputed
+    // (a full reduce + indexOf over pollData) once per rendered option.
+    const winnerIndex = hasVoted
+        ? pollData.indexOf(pollData.reduce((a, b) => (a.votes > b.votes ? a : b)))
+        : -1;
 
     // ── Animate progress bars on vote ────────────────────────────────────
     useEffect(() => {
@@ -134,6 +160,21 @@ export const PollVote = ({ sheet, onClose, isDark }) => {
         setTimeout(() => setFloatingEmojis([]), 2800);
     }, []);
 
+    // ── Share vote result (native OS share sheet — text only, no backend) ──
+    const triggerShare = useCallback(async () => {
+        if (selectedIndex === null) return;
+        const picked = pollData[selectedIndex];
+        const pct = Math.round((picked.votes / totalVotes) * 100) || 0;
+        try {
+            await Share.share({
+                message: `🗳️ I voted "${picked.text}" on ${trend}!\n${pct}% of the KLIQ agrees with me — ${totalVotes.toLocaleString()} votes and counting. What do you think?`,
+            });
+            trackEvent('poll_result_shared', { optionIndex: selectedIndex }); // 👈 הדיווח
+        } catch (e) {
+            console.warn('[PollVote] share error:', e);
+        }
+    }, [selectedIndex, pollData, totalVotes, trend]);
+
     return (
         <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]}>
             <ImageBackground source={{ uri: BG_URL }} style={StyleSheet.absoluteFill} blurRadius={18}>
@@ -168,9 +209,7 @@ export const PollVote = ({ sheet, onClose, isDark }) => {
                             {pollData.map((option, index) => {
                                 const isSelected   = selectedIndex === index;
                                 const percentage   = Math.round((option.votes / totalVotes) * 100) || 0;
-                                const isWinner     = hasVoted && pollData.indexOf(
-                                    pollData.reduce((a, b) => (a.votes > b.votes ? a : b)),
-                                ) === index;
+                                const isWinner     = hasVoted && winnerIndex === index;
 
                                 return (
                                     <TouchableOpacity
@@ -261,7 +300,14 @@ export const PollVote = ({ sheet, onClose, isDark }) => {
                     {/* ── FOOTER ── */}
                     <View style={styles.footerWrap}>
                         {hasVoted && (
-                            <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+                            <Animated.View style={[styles.footerRow, { transform: [{ scale: scaleAnim }] }]}>
+                                <TouchableOpacity
+                                    style={styles.shareBtn}
+                                    onPress={triggerShare}
+                                    accessibilityLabel="Share your vote"
+                                >
+                                    <Ionicons name="share-social" size={20} color="#fff" />
+                                </TouchableOpacity>
                                 <TouchableOpacity
                                     style={styles.doneBtn}
                                     onPress={onClose}
@@ -456,7 +502,23 @@ const styles = StyleSheet.create({
         height: 100,
         justifyContent: 'flex-end',
     },
+    footerRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+    },
+    shareBtn: {
+        width: 54,
+        height: 54,
+        borderRadius: 27,
+        backgroundColor: 'rgba(255,255,255,0.12)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.2)',
+    },
     doneBtn: {
+        flex: 1,
         backgroundColor: '#FFBE0B',
         paddingVertical: 17,
         borderRadius: 24,

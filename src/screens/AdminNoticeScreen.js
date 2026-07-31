@@ -133,6 +133,7 @@ const AdminNoticeScreen = () => {
           type: isEmergency ? 'EMERGENCY' : 'ALERT',
           isEmergency,
           expiresInHours: expireHours,
+          password: '120687' // ⭐️ כאן תכניס את הסיסמה ששמת ב-.env בשרת
         }),
       });
 

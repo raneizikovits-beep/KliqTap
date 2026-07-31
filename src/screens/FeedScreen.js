@@ -682,9 +682,35 @@ export default function FeedScreen() {
   const [feedPosts, setFeedPosts]           = useState(PLACEHOLDER_POSTS);
   const flatRef = useRef(null);
 
+  // 🆕 Back-to-top button animations
+  const topBtnOpacity = useRef(new Animated.Value(0)).current;
+  const topBtnScale   = useRef(new Animated.Value(0.7)).current;
+
   const headerOpacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(headerOpacity, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+  }, []);
+
+  // 🆕 Show "Top" button once the user has scrolled past the first card
+  useEffect(() => {
+    const shouldShow = activeIndex > 0;
+    Animated.parallel([
+      Animated.timing(topBtnOpacity, {
+        toValue: shouldShow ? 1 : 0,
+        duration: 250,
+        useNativeDriver: true,
+      }),
+      Animated.spring(topBtnScale, {
+        toValue: shouldShow ? 1 : 0.7,
+        friction: 6,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [activeIndex]);
+
+  const handleScrollToTop = useCallback(() => {
+    haptic('medium');
+    flatRef.current?.scrollToIndex({ index: 0, animated: true });
   }, []);
 
   useEffect(() => {
@@ -955,6 +981,29 @@ export default function FeedScreen() {
         </View>
       )}
 
+      {/* ── Back to top button — appears after first post ── */}
+      <Animated.View
+        pointerEvents={activeIndex > 0 ? 'auto' : 'none'}
+        style={{
+          position: 'absolute',
+          bottom: IS_IOS ? 170 : 150,
+          left: 18,
+          opacity: topBtnOpacity,
+          transform: [{ scale: topBtnScale }],
+          zIndex: 999,
+        }}
+      >
+        <TouchableOpacity
+          onPress={handleScrollToTop}
+          activeOpacity={0.8}
+          style={fStyles.topBtn}
+          accessibilityLabel="Back to top"
+        >
+          <Ionicons name="arrow-up" size={20} color="#FFF" />
+          <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 9, fontWeight: '800', letterSpacing: 0.5 }}>TOP</Text>
+        </TouchableOpacity>
+      </Animated.View>
+
       {/* ── Comments Modal ── */}
       <PostCommentsModal
         postId={activeCommentPost?.pulseId}
@@ -1054,4 +1103,16 @@ const fStyles = StyleSheet.create({
   },
   dot: { width: 3, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.25)' },
   dotActive: { backgroundColor: '#FFF', height: 14, borderRadius: 3 },
+
+  // Back-to-top button
+  topBtn: {
+    width: 52, height: 52, borderRadius: 26,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.35)',
+    alignItems: 'center', justifyContent: 'center',
+    gap: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.6, shadowRadius: 10, elevation: 12,
+  },
 });

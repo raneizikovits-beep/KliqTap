@@ -3,6 +3,7 @@
 
 import { Alert, AppState, Platform, ToastAndroid } from 'react-native';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import * as api from './api';
 import { supabase } from '../lib/supabase';
@@ -46,7 +47,7 @@ const authInitialState = {
     profilePeekUser: null,
     viewingUserId: null,
     pulseImageUri: null,
-    _fcmRegistered: false, // ⭐️ הוסף את השורה הזאת כאן!
+    _fcmRegistered: false,
 
     trendingTopics: [],
     featuredCards: [],
@@ -62,25 +63,32 @@ export const initialGlobalState = Object.freeze({
 
 const GOOGLE_WEB_CLIENT_ID =
     process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-    '808544466960-o2f69b7hiqse0n43rfbmktopurnu46jm.apps.googleusercontent.com';
+    '308566435476-mkic524iktgtaj7umm7rlrq4svru3ag0.apps.googleusercontent.com';
 
 const registerPushTokenSilently = () => {
     notificationBridge.emit('auth:login', {});
 };
 
+// [FIX] Module-level (not function-local) so the "remove before re-add" guard
+// below actually works across repeated createAuthSlice() calls (hot reload /
+// Fast Refresh / re-init). A `let` declared inside createAuthSlice would be
+// re-initialized to null on every call, making the guard a no-op — it could
+// never see the previous invocation's subscription to remove it.
+let appStateSubscription = null;
+
 // ─────────────────────────────────────────────────────────────
 // Slice factory
 // ─────────────────────────────────────────────────────────────
-     export const createAuthSlice = (set, get) => {
+export const createAuthSlice = (set, get) => {
 
-     let isCurrentlyLoggingOut = false;
-     let appStateSubscription = null;
+    let isCurrentlyLoggingOut = false;
 
-      const logoutCleanup = async (force = false) => {
+    const logoutCleanup = async (force = false) => {
         if (isCurrentlyLoggingOut) return;
 
-        // הוספנו בדיקה: אם האפליקציה פעילה (active) ואנחנו לא במצב force, 
-        // אל תתנתק, לא משנה מה קרה לטוקן.
+        // ⭐️ התיקון: בדפדפן אנחנו לא רוצים ניתוקים אוטומטיים
+        if (Platform.OS === 'web' && !force) return;
+
         const appState = AppState.currentState;
         if (!force && appState === 'active') {
             if (__DEV__) console.log('🛡️ [AuthSlice] Cleanup blocked: App is active, ignoring failure.');
@@ -104,15 +112,23 @@ const registerPushTokenSilently = () => {
 
     api.setAuthFailureCallback(logoutCleanup);
 
-    // 🛡️ משתנה גלובלי בתוך הסלייס שזוכר מתי הייתה הבדיקה האחרונה
-    let lastRefreshTime = 0; 
+    let lastRefreshTime = 0;
 
+    // [FIX] Always remove the previous subscription before adding a new one.
+    // If the store slice factory runs more than once (hot reload, re-init),
+    // the old listener stays alive alongside the new one — both fire on every
+    // AppState change, causing the x4-x6 "App foregrounded" spam seen in logs.
+    appStateSubscription?.remove();
     appStateSubscription = AppState.addEventListener('change', async (nextState) => {
+        if (Platform.OS === 'web') return;
+
         if (nextState !== 'active') return;
 
-        // מנגנון הגנה: אם עברו פחות מ-15 שניות מהבדיקה האחרונה, אנחנו לא עושים כלום
+        // [FIX] Increased from 15s → 30s. 15s allowed 4+ real API calls within
+        // a single foreground burst. 30s is still responsive for token health
+        // (JWT refresh windows are typically 15-60 min) while cutting noise.
         const now = Date.now();
-        if (now - lastRefreshTime < 15000) {
+        if (now - lastRefreshTime < 30_000) {
             if (__DEV__) console.log('🛡️ [AuthSlice] Throttle active, skipping duplicate check.');
             return;
         }
@@ -129,55 +145,99 @@ const registerPushTokenSilently = () => {
         } catch (e) {
             if (__DEV__) console.warn('[AuthSlice] Foreground token check failed:', e);
         }
-        });
+    });
 
     return {
         ...authInitialState,
 
-            initialize: async () => {
-            if (!get()._fcmRegistered) {
-            registerPushTokenSilently();
-            set({ _fcmRegistered: true });
-         }
+        initialize: async () => {
+            // [FIX] Double-init guard: _isInitializing is set to true at start
+            // and false in finally{}. If somehow initialize() is called twice
+            // (e.g. two callers, hot reload, React StrictMode), the second call
+            // exits immediately instead of running the full init sequence again.
+            if (get()._isInitializing) {
+                if (__DEV__) console.log('[AuthSlice] 🛑 Init already in progress — skipping duplicate call.');
+                return;
+            }
+            set({ _isInitializing: true });
 
             if (__DEV__) console.log('🚀 [AuthSlice] App initializing... (Sequential Mode)');
-
-            // פונקציית עזר להשהיה קצרה (למניעת הצפת השרת)
             const delay = (ms) => new Promise(res => setTimeout(res, ms));
 
+            // ⭐️ התיקון הקריטי: המאזין של גוגל מחכה כאן, ברגע שהאתר נטען! ⭐️
+            if (Platform.OS === 'web') {
+                supabase.auth.onAuthStateChange(async (event, session) => {
+                    if (event === 'SIGNED_IN' && session?.access_token) {
+                        if (get().token === session.access_token) return;
+                        await api.setAuthTokens(session.access_token, session.refresh_token);
+                        set({ token: session.access_token, isAuthLoading: true });
+                        try {
+                            const apiUser = await api.fetchAPI('/users/me');
+                            if (apiUser?.id) {
+                                set({
+                                    user: apiUser,
+                                    needsOnboarding: apiUser.needsOnboarding || false,
+                                    isInitialized: true,
+                                    isAuthLoading: false,
+                                });
+                                get().connectSocket?.();
+                                get().refreshAllData?.();
+                            }
+                        } catch (e) {
+                            if (__DEV__) console.warn('[AuthSlice] Web auth: /users/me failed', e);
+                            set({ isInitialized: true, isAuthLoading: false });
+                        }
+                    }
+                    if (event === 'SIGNED_OUT') {
+                        api.clearLocalTokens();
+                        set({ ...authInitialState, isInitialized: true });
+                    }
+                });
+            }
+
             try {
-                const { currentAccessToken, currentRefreshToken } = await api.loadTokensFromStorage();
+                let currentAccessToken, currentRefreshToken;
+
+                // ─── WEB: בדוק Supabase session (אחרי OAuth redirect) ────
+                if (Platform.OS === 'web') {
+                    const { data: { session } } = await supabase.auth.getSession();
+                    if (session?.access_token) {
+                        await api.setAuthTokens(session.access_token, session.refresh_token);
+                        currentAccessToken = session.access_token;
+                        currentRefreshToken = session.refresh_token;
+                    } else {
+                        const stored = await api.loadTokensFromStorage();
+                        currentAccessToken = stored.currentAccessToken;
+                        currentRefreshToken = stored.currentRefreshToken;
+                    }
+                } else {
+                    // ─── NATIVE: הלוגיקה הקיימת ────────────────────────────
+                    const stored = await api.loadTokensFromStorage();
+                    currentAccessToken = stored.currentAccessToken;
+                    currentRefreshToken = stored.currentRefreshToken;
+                }
 
                 if (!currentAccessToken) {
                     set({ isInitialized: true, token: null, user: null, _isInitializing: false });
                     return;
                 }
 
-                api.setAuthTokens(currentAccessToken, currentRefreshToken || null);
+                await api.setAuthTokens(currentAccessToken, currentRefreshToken || null);
                 set({ token: currentAccessToken });
 
                 try {
-                    // 1. קודם כל נתוני משתמש בסיסיים
                     const user = await api.fetchAPI('/users/me');
-
                     if (user?.id) {
                         set({ user, isInitialized: true, needsOnboarding: user.needsOnboarding || false });
-
-                        // 2. חיבור הסוקט
                         get().connectSocket?.();
-                        await delay(800); // ⭐️ השהייה קריטית לפני בקשות נוספות
-
-                        // 3. משיכת מידע לפי סדר חשיבות (מדורג)
-                        await get().refreshAllData?.(); 
                         await delay(800);
-                        
+                        await get().refreshAllData?.();
+                        await delay(800);
                         await get().fetchSettings?.();
                         await delay(800);
-                        
                         registerPushTokenSilently();
                     }
                 } catch (apiError) {
-                    // טיפול בשגיאות 429
                     if (__DEV__) console.warn('[AuthSlice] Init error, but session kept.', apiError);
                     set({ isInitialized: true });
                 }
@@ -201,17 +261,26 @@ const registerPushTokenSilently = () => {
                     auth: false,
                 });
 
-                // ⭐️ התיקון: חולצים את הטוקנים בצורה בטוחה ללא תלות ב-casing
+                // חולצים את הטוקנים בצורה בטוחה ללא תלות ב-casing
                 const accessToken = response.access_token || response.accessToken;
                 const refreshToken = response.refresh_token || response.refreshToken;
                 const apiUser = response.user || response;
 
-                api.setAuthTokens(accessToken, refreshToken);
+                await api.setAuthTokens(accessToken, refreshToken);
+
+                // ✔️ קריאה בטוחה מה-AsyncStorage
+                const pendingValue = await AsyncStorage.getItem('pending_onboarding');
+                const needsOnboarding = apiUser.needsOnboarding || pendingValue === 'true' || false;
+
+                // מחיקת הדגל כדי שהמסך לא יקפוץ שוב בעתיד
+                if (pendingValue === 'true') {
+                    await AsyncStorage.removeItem('pending_onboarding');
+                }
 
                 set({
                     user: apiUser,
                     token: accessToken,
-                    needsOnboarding: apiUser.needsOnboarding || false,
+                    needsOnboarding,
                     isInitialized: true,
                     isAuthLoading: false,
                 });
@@ -231,6 +300,20 @@ const registerPushTokenSilently = () => {
             set({ isAuthLoading: true });
 
             try {
+                // ─── WEB: מעבר בטוח לגוגל ──────────────────────────────
+                if (Platform.OS === 'web') {
+                    const { error } = await supabase.auth.signInWithOAuth({
+                        provider: 'google',
+                        options: {
+                            redirectTo: 'https://app.kliqtap.com', 
+                            scopes: 'email profile',
+                        },
+                    });
+                    if (error) throw error;
+                    return; // מסיימים כאן כי הדפדפן מנווט החוצה לגוגל
+                }
+
+                // ─── NATIVE (Android / iOS) ────────────────────────────
                 GoogleSignin.configure({
                     scopes: [
                         'https://www.googleapis.com/auth/userinfo.email',
@@ -253,7 +336,7 @@ const registerPushTokenSilently = () => {
 
                 if (error) throw error;
 
-                api.setAuthTokens(data.session.access_token, data.session.refresh_token);
+                await api.setAuthTokens(data.session.access_token, data.session.refresh_token);
                 set({ token: data.session.access_token });
 
                 const apiUser = await api.fetchAPI('/users/me');
@@ -269,9 +352,17 @@ const registerPushTokenSilently = () => {
                 get().refreshAllData?.();
                 get().fetchSettings?.();
                 registerPushTokenSilently();
+
             } catch (error) {
                 if (__DEV__) console.error('[AuthSlice] Google Login failed:', error);
-                Alert.alert('Google Login Failed', error.message);
+                
+                // התיקון הקטן כדי שהשגיאה לא תתקע את הווב
+                if (Platform.OS === 'web') {
+                    window.alert(`Google Login Failed: ${error.message}`);
+                } else {
+                    Alert.alert('Google Login Failed', error.message);
+                }
+                
                 set({ isAuthLoading: false });
             }
         },
@@ -285,17 +376,19 @@ const registerPushTokenSilently = () => {
                     auth: false,
                 });
 
-                // ⭐️ התיקון: חולצים את הטוקנים בצורה בטוחה ללא תלות ב-casing
+                // חולצים את הטוקנים בצורה בטוחה ללא תלות ב-casing
                 const accessToken = response.access_token || response.accessToken;
                 const refreshToken = response.refresh_token || response.refreshToken;
                 const apiUser = response.user || response;
 
                 if (!accessToken) {
+                    // ✔️ תיקון קריטי: שמירה לזיכרון הקשיח כדי שהמידע ישרוד את אימות האימייל
+                    await AsyncStorage.setItem('pending_onboarding', 'true');
                     set({ isAuthLoading: false });
                     return { requiresVerification: true };
                 }
 
-                api.setAuthTokens(accessToken, refreshToken);
+                await api.setAuthTokens(accessToken, refreshToken);
 
                 set({
                     user: apiUser,

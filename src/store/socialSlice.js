@@ -1,8 +1,5 @@
 // client/src/store/socialSlice.js
-// ⭐️ V18.1 PRODUCTION: Added Share Tracking & Optimistic UI for Shares ⭐️
-//
-// שינויים מ-V18.0:
-//   • repostPost מעודכן — קורא ל-SocialService.trackPostShare ומעדכן את מונה השיתופים (shares) בזמן אמת ב-UI!
+// ⭐️ V19.0 ENTERPRISE PRODUCTION: Ultimate Location State Machine & Architecture ⭐️
 
 import * as Location from 'expo-location';
 import { Alert } from 'react-native';
@@ -92,25 +89,11 @@ const createSocialSlice = (set, get) => ({
 
     setPostDraftText: (text) => set({ postDraftText: text }),
 
-    connectSocket: () => {
-        const { user, token, socketId } = get();
-        if (!user || !token || socketId) return;
-        try {
-            const { chatService } = require('./chatService');
-            chatService.connect(get);
-        } catch (e) {
-            if (__DEV__) console.error('[SocialSlice] Socket connection error:', e);
-        }
-    },
-
-    disconnectSocket: () => {
-        try {
-            const { chatService } = require('./chatService');
-            chatService.disconnect();
-        } catch (e) {
-            if (__DEV__) console.error('[SocialSlice] Socket disconnection error:', e);
-        }
-    },
+    // [ARCH FIX] connectSocket / disconnectSocket owned exclusively by chatSlice.js.
+    // They used to be duplicated here too; because chatSlice is spread AFTER
+    // socialSlice in useAppStore.js, chatSlice's versions silently won and this
+    // copy was 100% dead code — a landmine if the spread order ever changed.
+    // See chatSlice.js for the real implementation (registers all socket listeners).
 
     refreshAllData: () => {
         const state = get();
@@ -122,10 +105,13 @@ const createSocialSlice = (set, get) => ({
         state.fetchCommunityVibe?.();
         state.fetchNotifications?.();
         state.fetchActivePulses?.();
-        state.detectLocation?.();
         state.fetchMyTickets?.();
         state.fetchConversations?.();
         state.fetchUserDataAndMotivation?.();
+        
+        // ⭐️ ARCHITECTURE FIX: Never prompt for location during background refresh!
+        // Only sync silently if permissions are already granted.
+        state.syncLocationSilently?.();
     },
 
     // ============================================================
@@ -156,10 +142,12 @@ const createSocialSlice = (set, get) => ({
         }
     },
 
-    createPost: async (text, groupId = null, imageUri = null) => {
+    createPost: async (text, groupId = null, imageUri = null, originalPostId = null) => {
         try {
-            if (!text?.trim() && !imageUri) throw new Error('Post must contain text or an image.');
-            const newPost = await SocialService.createPost(text, groupId, imageUri);
+            if (!text?.trim() && !imageUri && !originalPostId) throw new Error('Post must contain text, an image, or be a repost.');
+            
+            // ⭐️ מעבירים את ה-originalPostId לסרוויס ⭐️
+            const newPost = await SocialService.createPost(text, groupId, imageUri, originalPostId);
             const mappedNewPost = mapPostAuthor(newPost);
 
             if (groupId) {
@@ -215,23 +203,19 @@ const createSocialSlice = (set, get) => ({
         }
     },
 
-    // ⭐️ שידרוג השיתופים מתבצע כאן!
     repostPost: async (originalPost) => {
         try {
             const authorData = originalPost?.user || originalPost?.author || {};
             const originalAuthor = authorData.username || authorData.name || 'Unknown';
-            const repostText = `🔄 Repost from @${originalAuthor}:\n\n${originalPost.text || ''}`;
-            const imageUri = originalPost.image || originalPost.imageUrl || null;
+            const repostText = `🔄 Repost from @${originalAuthor}`; 
 
-            // 1. ניצור את הפוסט החדש בפיד של המשתמש
-            await get().createPost(repostText, null, imageUri);
+            // ⭐️ התיקון: מעבירים את ה-ID של הפוסט המקורי כפרמטר רביעי במקום להעתיק את התמונה ⭐️
+            await get().createPost(repostText, null, null, originalPost.id);
 
-            // 2. נדווח לשרת על השיתוף כדי להעלות את המונה ולהוסיף את המשתמש לרשימה!
             if (originalPost?.id) {
                 await SocialService.trackPostShare(originalPost.id);
             }
 
-            // 3. נעדכן אופטימית את המספר ב-UI כדי שהמשתמש יראה את המונה קופץ ב-+1 מיד
             const sid = String(originalPost.id);
             const updateShareCount = (p) => {
                 if (String(p.id) !== sid) return p;
@@ -300,13 +284,13 @@ const createSocialSlice = (set, get) => ({
     // ============================================================
     // COMMENTS 
     // ============================================================
-    createComment: async (postId, text, imageUri = null, storeId = null) => {
+    createComment: async (postId, text, imageUri = null, storeId = null, replyToId = null) => {
         if ((!text || !text.trim()) && !imageUri) return false;
         const sid  = String(postId);           
         const ssid = String(storeId || postId); 
 
         try {
-            const response = await SocialService.addComment(sid, text?.trim(), imageUri);
+            const response = await SocialService.addComment(sid, text?.trim(), imageUri, replyToId);
             if (!response) return false;
 
             const me = get().user;
@@ -318,6 +302,8 @@ const createSocialSlice = (set, get) => ({
                 userId: response.userId || me?.id,
                 username: response.username || me?.username,
                 avatar: response.avatar || me?.avatarUrl,
+                replyToId: replyToId, 
+                likes: 0,             
                 ...response,
             };
 
@@ -398,6 +384,42 @@ const createSocialSlice = (set, get) => ({
         } catch (e) {
             Alert.alert('Error', 'Failed to update comment.');
         }
+    },
+
+    toggleCommentLike: async (postId, commentId, isUnliking = false, vibe = '❤️', storeId = null) => {
+        const sid = String(postId);
+        const ssid = String(storeId || postId);
+        const cid = String(commentId);
+
+        const updatePost = (p) => {
+            if (String(p.id) !== ssid && String(p.id) !== sid) return p;
+            return {
+                ...p,
+                comments: (p.comments || []).map(c => {
+                    if (String(c.id) !== cid) return c;
+                    const prevLikes = c.likes ?? 0;
+                    return {
+                        ...c,
+                        likes: isUnliking ? Math.max(0, prevLikes - 1) : prevLikes + 1,
+                        myVibe: isUnliking ? null : vibe,
+                    };
+                })
+            };
+        };
+
+        set(state => ({
+            posts: state.posts.map(updatePost),
+            pulses: state.pulses.map(updatePost),
+            currentGroupPosts: state.currentGroupPosts.map(updatePost),
+        }));
+
+        try {
+            if (isUnliking) {
+                await SocialService.unlikeComment(cid);
+            } else {
+                await SocialService.likeComment(cid, vibe);
+            }
+        } catch (e) {}
     },
 
     // ============================================================
@@ -671,13 +693,19 @@ const createSocialSlice = (set, get) => ({
     },
 
     // ============================================================
-    // LOCATION
+    // ⭐️ ENTERPRISE LOCATION ARCHITECTURE ⭐️
     // ============================================================
-    detectLocation: async () => {
+
+    // 1. SILENT SYNC: For background refreshes. Never prompts the user.
+    syncLocationSilently: async () => {
         try {
-            const { status } = await Location.requestForegroundPermissionsAsync();
-            if (status !== 'granted') return;
-            const location = await Location.getCurrentPositionAsync({});
+            const isGpsOn = await Location.hasServicesEnabledAsync();
+            if (!isGpsOn) return; // Silent exit
+
+            const { status } = await Location.getForegroundPermissionsAsync();
+            if (status !== 'granted') return; // Silent exit
+
+            const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
             const geocode = await Location.reverseGeocodeAsync({
                 latitude: location.coords.latitude,
                 longitude: location.coords.longitude,
@@ -688,6 +716,50 @@ const createSocialSlice = (set, get) => ({
                 latitude: location.coords.latitude,
                 longitude: location.coords.longitude,
             });
+        } catch (e) {
+            if (__DEV__) console.warn('[SocialSlice] syncLocationSilently error:', e?.message);
+        }
+    },
+
+    // [ARCH FIX] initializeLocationOnLogin removed — confirmed via full-codebase
+    // search to be dead code (nothing called it; AppRoot.js has its own separate,
+    // active implementation of the same one-time login prompt). Keeping this
+    // comment as a marker in case the AppRoot version is ever consolidated here.
+
+    // 3. EXPLICIT ACTION: Called only when user explicitly clicks a "Get Location" button.
+    detectLocation: async (forcePrompt = true) => {
+        try {
+            const isGpsOn = await Location.hasServicesEnabledAsync();
+            if (!isGpsOn) {
+                Alert.alert("GPS is Off", "Please enable GPS in your device settings to find your location.", [{ text: "OK" }]);
+                return;
+            }
+
+            const { status, canAskAgain } = await Location.getForegroundPermissionsAsync();
+            if (status === 'granted') {
+                get().syncLocationSilently();
+                return;
+            }
+
+            if (canAskAgain) {
+                const { status: newStatus } = await Location.requestForegroundPermissionsAsync();
+                if (newStatus === 'granted') {
+                    get().syncLocationSilently();
+                }
+            } else if (forcePrompt) {
+                // User clicked the button but system blocked us -> Deep link to Settings
+                Alert.alert(
+                    "Location Required",
+                    "Location permissions are disabled. Please enable them in your device settings.",
+                    [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Open Settings", onPress: () => {
+                            const { Linking } = require('react-native');
+                            Linking.openSettings();
+                        }}
+                    ]
+                );
+            }
         } catch (e) {
             if (__DEV__) console.warn('[SocialSlice] detectLocation error:', e?.message);
         }

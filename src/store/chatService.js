@@ -1,5 +1,5 @@
 // client/src/store/chatService.js
-// ✅ V10.1 PRODUCTION — Auto-rejoin rooms on reconnect + ATTACHMENT SUPPORT
+// ✅ V10.3 — groupId fix · kebab listeners · before cursor · no duplicate log
 //
 // ════════════════════════════════════════════════════════════════
 // ROOT CAUSE FIX (v10):
@@ -46,6 +46,7 @@ const SOCKET_EVENTS = [
     'signal-offer', 'signal-answer', 'signal-ice-candidate',
     'server.roulette-status', 'server.roulette-match-found',
     'call-error', 'ping-alive',
+    'message-reaction-added', 'message-reaction-removed', // ✅ FIX: kebab-case matches server
 ];
 
 class ChatService {
@@ -89,15 +90,16 @@ class ChatService {
             auth:                 { token, userId },
             extraHeaders:         { Authorization: `Bearer ${token}` },
             query:                { userId, token },
-            transports:           ['websocket'], 
+            transports:           ['websocket'],
+            upgrade:              false,  // ⭐️ רק תוסיף את השורה הזאת כאן 
             autoConnect:          true,
             forceNew:             true,
             reconnection:         true,
-            reconnectionAttempts: Infinity,
-            reconnectionDelay:    1_000,
+            reconnectionAttempts: 5,
+            reconnectionDelay:    2000,
             reconnectionDelayMax: 30_000,
             randomizationFactor:  0.5,
-            timeout:              20_000,
+            timeout:              10000,
         });
 
         this._registerListeners();
@@ -116,23 +118,21 @@ class ChatService {
     }
 
     // ─── [FIX-ROOT] Re-join all known rooms after (re)connect ─
-        async _rejoinAllRooms() {
+    _rejoinAllRooms() {
         if (!this.socket?.connected) return;
-        const delay = (ms) => new Promise(res => setTimeout(res, ms));
 
         if (this.activeRooms.size > 0) {
-            for (const chatId of this.activeRooms) {
-                if (__DEV__) console.log(`[Socket.io] Joining chat room: ${chatId}`);
+            if (__DEV__) console.log(`[Socket.io] Re-joining ${this.activeRooms.size} chat room(s):`, [...this.activeRooms]);
+            this.activeRooms.forEach(chatId => {
                 this.socket.emit('joinChat', chatId);
-                await delay(300); // ⭐️ השהייה של 300 מילי-שניות בין חדר לחדר
-            }
+            });
         }
 
         if (this.activeVoiceRooms.size > 0) {
-            for (const roomId of this.activeVoiceRooms) {
+            if (__DEV__) console.log(`[Socket.io] Re-joining ${this.activeVoiceRooms.size} voice room(s):`, [...this.activeVoiceRooms]);
+            this.activeVoiceRooms.forEach(roomId => {
                 this.socket.emit('join-voice-room', { roomId });
-                await delay(300);
-            }
+            });
         }
     }
 
@@ -231,6 +231,16 @@ class ChatService {
             if (typeof callback === 'function') callback(null);
         });
 
+        // ── Reactions ─────────────────────────────────────────
+        // ✅ FIX: server emits 'message-reaction-added' (kebab), NOT 'messageReactionAdded'
+        this.socket.on('message-reaction-added', (data) => {
+            // data = { messageId, userId, emoji, groupId }
+            s?.().updateMessageReaction?.(data);
+        });
+        this.socket.on('message-reaction-removed', (data) => {
+            s?.().updateMessageReaction?.({ ...data, removed: true });
+        });
+
         // ── Call errors ───────────────────────────────────────
         this.socket.on('call-error', (data) => {
             if (__DEV__) console.warn(`[WebRTC] Call error: ${data.reason} (target: ${data.targetUserId})`);
@@ -299,8 +309,13 @@ class ChatService {
         this.emit('leaveChat', id);
     }
 
-    loadHistory(chatId) {
-        this.emit('loadHistory', String(chatId));
+    // ✅ FIX: server reads { chatId, before } — NOT beforeId
+    loadHistory(chatId, before = null) {
+        if (before) {
+            this.emit('loadHistory', { chatId: String(chatId), before: String(before) });
+        } else {
+            this.emit('loadHistory', String(chatId));
+        }
     }
 
     // ⭐️ V10.1: Added attachmentUrl to payload. Server reads from JWT for senderId.
@@ -344,6 +359,16 @@ class ChatService {
         this.emit('endCall', { roomId: String(roomId) });
     }
 
+    // ⭐️ [FIX] Notify the caller that this user declined their incoming call.
+    // Server relays 'callDeclined' directly to the caller's socket so their UI
+    // dismisses immediately, instead of waiting out the full dial timeout.
+    // chatSlice.js's declineCall() already calls this — it previously had no
+    // matching method here, so every decline silently fell through to
+    // leaveVoiceRoom() (semantically wrong, and not relayed to the caller).
+    declineCall(callerId, roomId) {
+        this.emit('declineCall', { targetUserId: String(callerId), roomId: String(roomId) });
+    }
+
     sendSignalOffer(targetUserId, signal, roomId) {
         this.emit('send-signal-offer', { targetUserId: String(targetUserId), signal, roomId: String(roomId) });
     }
@@ -352,8 +377,14 @@ class ChatService {
         this.emit('send-signal-answer', { targetUserId: String(targetUserId), signal, roomId: String(roomId) });
     }
 
-    sendIceCandidate(targetUserId, candidate, roomId) {
-        this.emit('send-ice-candidate', { targetUserId: String(targetUserId), candidate, roomId: String(roomId) });
+    // ✅ FIX: server reads data.groupId (not chatId) to broadcast to the room
+    addReaction(messageId, emoji, groupId) {
+        if (__DEV__) console.log(`[Reaction] msgId=${messageId} emoji=${emoji} groupId=${groupId}`);
+        this.emit('add-message-reaction', { messageId: String(messageId), emoji, groupId: String(groupId) });
+    }
+
+    removeReaction(messageId, groupId) {
+        this.emit('remove-message-reaction', { messageId: String(messageId), groupId: String(groupId) });
     }
 
     // ─── Roulette ─────────────────────────────────────────────

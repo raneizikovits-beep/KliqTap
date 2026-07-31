@@ -12,7 +12,44 @@
           "package_name": "com.kliq.tap"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "308566435476-147mjmf9bjjtkgklfu1v4kee66puobft.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kliq.tap",
+            "certificate_hash": "0d450ac58cadf8b391d9b0934578303e6a82d845"
+          }
+        },
+        {
+          "client_id": "308566435476-7c5btq05r99vs6j75hhuphljimohq87t.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kliq.tap",
+            "certificate_hash": "769d5be94c1398b9379fee4269d6972678c309ca"
+          }
+        },
+        {
+          "client_id": "308566435476-dr58dpalrf3a0o1hftvdvh4o2gaeqnud.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kliq.tap",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "308566435476-pprgdp4svae5hu41kv6127vphnrpr15m.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kliq.tap",
+            "certificate_hash": "0abdc1d6c80952758c5cc93348a1c8dd25d87d55"
+          }
+        },
+        {
+          "client_id": "308566435476-mkic524iktgtaj7umm7rlrq4svru3ag0.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDwJa9p0UNZ-DlDIN4SAQQZJDZvyK7wlRY"
@@ -20,7 +57,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "308566435476-12q7h92vabj5jik3ba0r5hg9il9221dj.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

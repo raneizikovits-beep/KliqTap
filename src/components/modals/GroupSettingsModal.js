@@ -22,9 +22,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { brand } from '../../constants/data'; 
 import { useAppStore } from '../../store/useAppStore';
 
+// Backend expects exactly 'Public' and 'Private' — capitalized.
+// Previously 'public'/'private' caused "privacy must be one of: Public, Private" error.
 const PRIVACY_OPTIONS = [
-    { value: 'public', label: 'Public (Everyone can see)' },
-    { value: 'private', label: 'Private (Approved members only)' },
+    { value: 'Public',  label: 'Public (Everyone can see)' },
+    { value: 'Private', label: 'Private (Approved members only)' },
 ];
 
 export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete }) {
@@ -32,16 +34,22 @@ export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete
     const userSettings = useAppStore(state => state.userSettings);
     const isDark = userSettings?.darkMode === true;
 
+    // Barangay is always Public — hide privacy picker and force the value.
+    const isBarangay = group?.category === 'BARANGAY';
+
     const [name, setName] = useState('');
     const [description, setDescription] = useState('');
-    const [privacy, setPrivacy] = useState('public');
+    const [privacy, setPrivacy] = useState('Public');
     const [isLoading, setIsLoading] = useState(false);
 
     useEffect(() => {
         if (group && isVisible) {
             setName(group.name || '');
             setDescription(group.description || '');
-            setPrivacy(group.privacy || 'public');
+            // Normalize: existing groups may have stored lowercase values.
+            const raw = group.privacy || 'Public';
+            const normalized = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+            setPrivacy(['Public', 'Private'].includes(normalized) ? normalized : 'Public');
         }
     }, [group, isVisible]);
 
@@ -55,7 +63,8 @@ export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete
             const updates = { 
                 name: name.trim(), 
                 description: description.trim(), 
-                privacy, 
+                // Barangay is always Public — never allow private.
+                privacy: isBarangay ? 'Public' : privacy, 
                 category: group?.category 
             }; 
             await onSave(group.id, updates); 
@@ -114,7 +123,9 @@ export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete
                 <View style={[styles.container, { backgroundColor: colors.bg }]}>
                     {/* Header */}
                     <View style={[styles.header, { backgroundColor: colors.headerBg, borderBottomColor: colors.headerBorder }]}>
-                        <Text style={[styles.title, { color: colors.primaryText }]}>Group Settings</Text>
+                        <Text style={[styles.title, { color: colors.primaryText }]}>
+                            {isBarangay ? 'Barangay Settings' : 'Group Settings'}
+                        </Text>
                         <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
                             <Ionicons name="close" size={30} color={colors.primaryText} />
                         </TouchableOpacity>
@@ -152,23 +163,27 @@ export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete
                             maxLength={300}
                         />
                         
-                        {/* Privacy Setting */}
-                        <Text style={[styles.label, { color: colors.primaryText }]}>Group Privacy</Text>
-                        {PRIVACY_OPTIONS.map((option) => (
-                            <TouchableOpacity 
-                                key={option.value}
-                                style={styles.radioOption}
-                                onPress={() => setPrivacy(option.value)}
-                                activeOpacity={0.7}
-                            >
-                                <Ionicons 
-                                    name={privacy === option.value ? "radio-button-on" : "radio-button-off"} 
-                                    size={24} 
-                                    color={brand.blue} 
-                                />
-                                <Text style={[styles.radioLabel, { color: colors.primaryText }]}>{option.label}</Text>
-                            </TouchableOpacity>
-                        ))}
+                        {/* Privacy Setting — hidden for Barangay (always Public) */}
+                        {!isBarangay && (
+                            <>
+                                <Text style={[styles.label, { color: colors.primaryText }]}>Group Privacy</Text>
+                                {PRIVACY_OPTIONS.map((option) => (
+                                    <TouchableOpacity 
+                                        key={option.value}
+                                        style={styles.radioOption}
+                                        onPress={() => setPrivacy(option.value)}
+                                        activeOpacity={0.7}
+                                    >
+                                        <Ionicons 
+                                            name={privacy === option.value ? "radio-button-on" : "radio-button-off"} 
+                                            size={24} 
+                                            color={brand.blue} 
+                                        />
+                                        <Text style={[styles.radioLabel, { color: colors.primaryText }]}>{option.label}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </>
+                        )}
 
                         {/* Save Button */}
                         <TouchableOpacity 
@@ -190,7 +205,9 @@ export function GroupSettingsModal({ group, isVisible, onClose, onSave, onDelete
                             onPress={handleDeleteAttempt}
                             disabled={isLoading}
                         >
-                            <Text style={styles.dangerBtnText}>Delete Group</Text>
+                            <Text style={styles.dangerBtnText}>
+                                {isBarangay ? 'Disband Barangay' : 'Delete Group'}
+                            </Text>
                         </TouchableOpacity>
 
                     </ScrollView>

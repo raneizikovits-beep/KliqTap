@@ -1,9 +1,6 @@
-// KaraokeRoom.js — Production v4.0
-// ✅ v3.0 base preserved (organic WaveBar, cross-platform mic glow, pitch HUD, results)
-// 🆕 v4.0 #1 — Audio FX: pick Echo / Reverb / Concert Hall / Harmony / Pitch, baked
-//             onto the recorded cover via useAudioFX (real ffmpeg DSP).
-// 🆕 v4.0 #2 — Co-Singer: invite a friend to a real-time WebRTC karaoke duet,
-//             signaled over Supabase Realtime via useCoSinger.
+// KaraokeRoom.js — Production v5.0
+// ✅ v5.0: Full-width YouTube (38%), duration picker (3/4/5 min), Save to Camera Roll,
+//          voice quality boost, FX badge during recording, modern clean design
 //
 // NEW PROPS (both optional — solo + FX work without them):
 //   supabase    → your initialized Supabase client (required for Co-Singer)
@@ -17,10 +14,11 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
 import { WebView } from 'react-native-webview';
-import { Video } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
 
 import { useAudioFX } from './useAudioFX';
 import { useCoSinger } from './useCoSinger';
+import * as MediaLibrary from 'expo-media-library'; // ✅ save to camera roll
 import * as api from '../../store/api';   // 👈 your existing API wrapper (for publishing)
 import { trackEvent } from '../../utils/analytics'; // ⭐️ FIX: was missing — DanceChallenge and DuetCompose both have this
 
@@ -41,9 +39,15 @@ const KARAOKE_SOURCE = { uri: 'https://m.youtube.com/results?search_query=karaok
 // that autoplays through song after song. Swap the ID for any playlist you like.
 const KARAOKE_PLAYLIST_ID = 'PLirAqAtl_h2r5g8xGajEwdXd3x1sZh8hC'; // karaoke w/ lyrics
 const KARAOKE_WEB_SRC = `https://www.youtube.com/embed/videoseries?list=${KARAOKE_PLAYLIST_ID}&autoplay=1&rel=0`;
-// 🔧 v4.0.1 — fixed stage height so showing/hiding the FX panel never resizes the
-// WebView (Android pauses HTML5 video whenever the WebView's bounds change).
-const STAGE_H = Math.round(SCREEN_HEIGHT * 0.30);
+// 🔧 v5.0 — wider stage (38 %) so lyrics are readable; full-bleed (no horizontal margin)
+const STAGE_H = Math.round(SCREEN_HEIGHT * 0.38);
+
+// ✅ Duration picker — let the user choose before singing
+const DURATION_OPTIONS = [
+  { label: '3 MIN', secs: 180 },
+  { label: '4 MIN', secs: 240 },
+  { label: '5 MIN', secs: 300 },
+];
 
 const INTENSITY_STOPS = [
   { label: 'LOW',  value: 0.35 },
@@ -166,6 +170,30 @@ const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   </View>
 );
 
+// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
+// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
+const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+
+  if (Platform.OS === 'web') {
+    return (
+      <video
+        src={uri}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', top: 0, left: 0 }}
+        autoPlay
+        loop
+        playsInline
+      />
+    );
+  }
+
+  return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 // 🔧 v4.0.1 — KaraokeStage is memoized with NO props, so it renders exactly once.
 // No matter how many times the parent re-renders (FX taps, intensity, etc.) the
 // WebView stays mounted and the karaoke video keeps playing uninterrupted.
@@ -211,11 +239,12 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const [totalNotes,   setTotalNotes]   = useState(0);
   const [perfectNotes, setPerfectNotes] = useState(0);
 
-  // 🆕 v4.0 state
+  // 🆕 v5.0 state
   const [selectedFX,  setSelectedFX]  = useState('dry');
   const [fxIntensity, setFxIntensity] = useState(0.6);
   const [mode,        setMode]        = useState('solo'); // 'solo' | 'duet'
   const [joinCode,    setJoinCode]    = useState('');
+  const [maxDuration, setMaxDuration] = useState(240); // ✅ 4 min default, user can pick
 
   // 🆕 v4.0.6 — publishing
   const [caption,   setCaption]   = useState('');
@@ -320,9 +349,8 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
     setTotalNotes(0);
     setPerfectNotes(0);
     try {
-      // record video WITH audio (the user's vocal). mode="video" on CameraView
-      // makes this succeed; without it Android returns the "no data" error.
-      const data = await cameraRef.current.recordAsync({ maxDuration: 60 });
+      // ✅ v5.0: maxDuration from user picker (180/240/300 s); quality: '720p' for richer audio
+      const data = await cameraRef.current.recordAsync({ maxDuration, quality: '720p' });
       if (data?.uri) {
         rawVideoRef.current = data.uri;                                   // 🆕 keep raw
         const fxUri = await processRecording(data.uri, selectedFX, fxIntensity); // 🆕 bake FX
@@ -359,6 +387,22 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
     if (!rawVideoRef.current) return;
     const fxUri = await processRecording(rawVideoRef.current, key, intensity);
     setRecordedVideo(fxUri);
+  };
+
+  // ✅ v5.0 — save finished cover to device Camera Roll (like TikTok)
+  const saveToCameraRoll = async () => {
+    if (!recordedVideo) return;
+    const { status } = await MediaLibrary.requestPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Allow media access to save to your Camera Roll.');
+      return;
+    }
+    try {
+      await MediaLibrary.saveToLibraryAsync(recordedVideo);
+      Alert.alert('Saved! 📱', 'Your cover has been saved to your Camera Roll.');
+    } catch (e) {
+      Alert.alert('Error', 'Could not save the video. Please try again.');
+    }
   };
 
   // 🆕 toggle duet mode
@@ -445,7 +489,7 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
           </Animated.View>
 
           <View style={styles.previewWrap}>
-            <Video source={{ uri: recordedVideo }} style={StyleSheet.absoluteFill} resizeMode="cover" shouldPlay isLooping />
+            <PreviewVideo uri={recordedVideo} /> {/* 👈 שימוש ב-PreviewVideo החדש */}
             <View style={styles.previewGradient} />
             {processing && (
               <View style={styles.fxProcessing}>
@@ -518,6 +562,11 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
               <TouchableOpacity style={styles.retakeBtn} onPress={handleRetake} disabled={posting}>
                 <Ionicons name="refresh" size={20} color="#fff" />
                 <Text style={styles.btnText}>Retake</Text>
+              </TouchableOpacity>
+              {/* ✅ v5.0: Save to Camera Roll — TikTok-style download */}
+              <TouchableOpacity style={styles.saveBtn} onPress={saveToCameraRoll} disabled={posting}>
+                <Ionicons name="download-outline" size={20} color="#fff" />
+                <Text style={styles.btnText}>Save</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.postBtn, { backgroundColor: rating.color }, posting && { opacity: 0.7 }]}
@@ -698,7 +747,7 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
             <>
               <View style={styles.bottomScrim} pointerEvents="none" />
 
-              {/* FX chips float just above the record button (pick before singing) */}
+              {/* FX chips + duration picker — visible before singing */}
               {!isRecording && (
                 <View style={styles.fxOverlay}>
                   <FXPanel
@@ -708,6 +757,28 @@ export const KaraokeRoom = ({ sheet, onClose, isDark, supabase, currentUser }) =
                     intensity={fxIntensity}
                     onIntensity={setFxIntensity}
                   />
+                  {/* ✅ v5.0: duration picker — tap once before singing */}
+                  <View style={styles.durationRow}>
+                    <Ionicons name="timer-outline" size={12} color="rgba(255,255,255,0.5)" />
+                    {DURATION_OPTIONS.map(opt => (
+                      <TouchableOpacity
+                        key={opt.secs}
+                        style={[styles.durChip, maxDuration === opt.secs && styles.durChipOn]}
+                        onPress={() => setMaxDuration(opt.secs)}
+                      >
+                        <Text style={[styles.durText, maxDuration === opt.secs && styles.durTextOn]}>{opt.label}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              )}
+              {/* ✅ v5.0: show selected FX badge during recording */}
+              {isRecording && selectedFX !== 'dry' && (
+                <View style={styles.fxLiveBadge} pointerEvents="none">
+                  <Ionicons name="musical-notes" size={10} color="#FF2D55" />
+                  <Text style={styles.fxLiveBadgeText}>
+                    {(FX_PRESETS.find(p => p.key === selectedFX)?.label || selectedFX).toUpperCase()} ON
+                  </Text>
                 </View>
               )}
 
@@ -760,7 +831,8 @@ const styles = StyleSheet.create({
   recDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FF2D55' },
   recTime: { color: '#fff', fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
 
-  youtubePanel: { height: STAGE_H, backgroundColor: '#0C0C12', position: 'relative', marginHorizontal: 12, borderRadius: 18, overflow: 'hidden', minHeight: 80 },
+  // ✅ v5.0: full-width (no horizontal margin), taller (38%), bottom-only radius → lyrics visible
+  youtubePanel: { height: STAGE_H, backgroundColor: '#0C0C12', position: 'relative', overflow: 'hidden', borderBottomLeftRadius: 20, borderBottomRightRadius: 20, minHeight: 100 },
   youtubeBadge: { position: 'absolute', top: 10, left: 10, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(0,0,0,0.72)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
   youtubeBadgeText: { color: '#FF2D55', fontSize: 8, fontWeight: '900', letterSpacing: 1.5 },
 
@@ -851,8 +923,19 @@ const styles = StyleSheet.create({
   statItem: { alignItems: 'center' },
   statVal: { color: '#fff', fontSize: 20, fontWeight: '900', fontVariant: ['tabular-nums'] },
   statLbl: { color: '#555', fontSize: 8, fontWeight: '700', letterSpacing: 1.5, marginTop: 2 },
-  resultsFooter: { flexDirection: 'row', gap: 10 },
+  resultsFooter: { flexDirection: 'row', gap: 8 },
   retakeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 8, borderWidth: 1, borderColor: '#22232E' },
+  // ✅ v5.0: Save to Camera Roll button
+  saveBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 6, borderWidth: 1, borderColor: '#22232E' },
+  // ✅ v5.0: duration picker row
+  durationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  durChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: '#22232E' },
+  durChipOn: { backgroundColor: 'rgba(255,45,85,0.22)', borderColor: '#FF2D55' },
+  durText: { color: '#666', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
+  durTextOn: { color: '#FF2D55' },
+  // ✅ v5.0: FX active badge shown during recording
+  fxLiveBadge: { position: 'absolute', bottom: 108, left: 16, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(255,45,85,0.18)', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,45,85,0.4)' },
+  fxLiveBadgeText: { color: '#FF2D55', fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
   // 🆕 v4.0.6 — caption + publish target
   captionInput: { color: '#fff', fontSize: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, marginBottom: 10, minHeight: 44, maxHeight: 90, borderWidth: 1, borderColor: '#22232E' },
   targetRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },

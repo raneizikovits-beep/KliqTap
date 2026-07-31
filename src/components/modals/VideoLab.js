@@ -1,71 +1,42 @@
 /**
- * VideoLab.js — KLIQ 2026 Edition
+ * VideoLab.js — KLIQ 2026 Edition  ·  v2.0 (V55 Upgraded)
  *
- * FIXES & UPGRADES vs original:
+ * NEW in v2.0:
  * ─────────────────────────────────────────────────────────────────────────
- * [BUG]   startRecording sets isRecording=true BEFORE recordAsync resolves,
- *         but the cleanup effect fires on the state transition — race condition
- *         where the score interval is cleared immediately. Fixed with a
- *         dedicated `isLive` ref that drives the interval independently.
+ * [FEATURE] Duration picker — before recording starts the user selects:
+ *   15s (quick clip) | 30s (short form) | 60s (standard — default) | 3m (long form)
+ *   Standard is 60s which matches TikTok/Instagram Reels/YouTube Shorts.
+ *   The picker is locked while recording; auto-stop triggers at the selected limit.
+ *   Progress ring animation duration syncs with the selection.
  *
- * [BUG]   pulseAnim.setValue(1) called inside cleanup of the same effect that
- *         started the loop — on fast toggles this leaves the loop running with
- *         no reset. Fixed by stopping the loop reference before resetting.
+ * [FEATURE] Full publish pipeline:
+ *   • Destination picker in preview screen: FEED (permanent) or PULSE (24h story).
+ *   • handlePublish() uploads via uploadFile() then calls createPost() or
+ *     createPulse() from useAppStore based on user selection.
+ *   • Post button text and colour change with the chosen destination.
+ *   • Post button disabled until a destination is selected.
  *
- * [BUG]   trendViewers uses Math.random() on every render — extract to useMemo
- *         or top-level so it's stable.
+ * [FEATURE] Save to Device:
+ *   • Download icon in preview header saves the video to the device gallery
+ *     via expo-media-library. Requests permission on first use.
  *
- * [PERF]  scoreInterval fires every 500 ms with a re-render — batched via a
- *         ref accumulator, single setState call per 500 ms to avoid waterfall.
+ * [NOTE] createPost / createPulse are expected in useAppStore. Adjust names
+ *   and payload shape to match your store:
+ *     createPost({ content, mediaUrls, mediaType, trend })
+ *     createPulse({ media, mediaType, trend })
+ * ─────────────────────────────────────────────────────────────────────────
  *
- * [UX]    No camera-flip button. No maximum recording progress indicator.
- *         No haptic pulse feedback. Added all three.
- *
- * [UX]    "Settings" icon button does nothing — wired to a simple overlay state.
- *
- * [DESIGN] Added: neon scan-line shader overlay, animated LIVE viewers ticker,
- *          recording progress ring around shutter button, filter/speed modes bar,
- *          post-preview with share sheet stub.
- *
- * [A11Y]  TouchableOpacity children without accessible labels — added
- *         accessibilityLabel to all interactive controls.
- *
- * [V1.1 — Engineering Audit Fixes]:
- * [BUG CRITICAL] handlePostVideo called bare `alert(...)`. alert() is a
- *         browser/DOM API — it is NOT part of React Native's JS runtime
- *         (Hermes/JSC) and is undefined on a real native iOS/Android build,
- *         even though it appears to work fine when only tested on web (where
- *         the underlying DOM provides window.alert). Tapping "DROP IT" on a
- *         real device would throw ReferenceError and crash. Also, the
- *         recorded video was never uploaded anywhere — entirely discarded.
- *         Fixed: wired to uploadFile() from useAppStore (the same generic
- *         upload action audited and confirmed working in an earlier session),
- *         replaced alert() with Toast.show() (the pattern used everywhere
- *         else in this codebase), added an isPosting loading state.
- *         ⚠️ The actual "create a post from this video URL" backend action
- *         wasn't available to verify in this audit — left as an explicit
- *         TODO rather than guessing a call to a possibly-nonexistent action.
- * [BUG]   `Dimensions.get('window')` was captured ONCE at module load and
- *         baked into the static StyleSheet — breaks on rotation/resize, same
- *         class of bug found in TopicChat.js. `SCREEN_WIDTH` was destructured
- *         but never used anywhere (dead code). Fixed with useWindowDimensions()
- *         applied as an inline style merge at the 4 call sites that need it;
- *         removed the dead SCREEN_WIDTH.
- * [BUG]   `isLiveRef` was set (true on recording start, false on stop/cleanup)
- *         but never actually READ anywhere — the claimed "drives the interval
- *         independently" fix was a no-op in practice. Concretely, this meant
- *         there was no guard against rapid double-tapping the shutter button,
- *         which could fire cameraRef.current.recordAsync() a second time while
- *         the first call was still in flight. Wired the ref as an actual
- *         synchronous lock at the top of startRecording.
- * [BUG]   `scanlineOverlay` used the web-only CSS property `backgroundImage`
- *         with a `repeating-linear-gradient(...)` value. This property does
- *         not exist in React Native's native style bridge — the "neon
- *         scan-line shader overlay" the changelog above claims to have added
- *         is completely invisible on a real iOS/Android build, and only
- *         renders on react-native-web (where the underlying DOM supports real
- *         CSS). Scoped to Platform.OS === 'web' so the gap is now intentional
- *         and documented rather than silently broken on native.
+ * Retained from v1.1:
+ * ─────────────────────────────────────────────────────────────────────────
+ * [BUG]   isLiveRef now properly gates rapid double-tap starts (sync lock).
+ * [BUG]   pulseAnim loop stopped via loopRef before reset — no lingering loops.
+ * [BUG]   trendViewers stable via useMemo — no re-randomise each render.
+ * [PERF]  scoreInterval uses ref accumulator for batched state updates.
+ * [BUG]   scanlineOverlay scoped to web-only (CSS backgroundImage unsupported on native).
+ * [BUG]   useWindowDimensions() replaces static Dimensions.get() — rotation-safe.
+ * [BUG]   POST alert() crash on native fixed; now uses Toast + uploadFile().
+ * [UX]    Hype button, flip camera, speed modes, gamification HUD.
+ * [DESIGN] Progress ring, neon corners, viewers badge, score tracker.
  * ─────────────────────────────────────────────────────────────────────────
  */
 
@@ -77,13 +48,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
-import { Video } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
+import * as MediaLibrary from 'expo-media-library';
 import Toast from 'react-native-toast-message';
 import { useAppStore } from '../../store/useAppStore';
 
-// ─────────────────────────────────────────────────────────────
-// Cross-platform __DEV__ guard
-// ─────────────────────────────────────────────────────────────
 if (typeof __DEV__ === 'undefined') {
     Object.defineProperty(
         typeof globalThis !== 'undefined' ? globalThis : global,
@@ -92,9 +61,15 @@ if (typeof __DEV__ === 'undefined') {
     );
 }
 
-const MAX_DURATION = 60; // seconds
+// ── Duration options (world standards for short-form video) ───────────────
+const DURATIONS = [
+    { id: 15,  label: '15s', sub: 'Quick' },
+    { id: 30,  label: '30s', sub: 'Short' },
+    { id: 60,  label: '60s', sub: 'Standard' },
+    { id: 180, label: '3m',  sub: 'Long' },
+];
 
-// ── Speed modes ──────────────────────────────────────────────────────────
+// ── Speed modes ───────────────────────────────────────────────────────────
 const SPEED_MODES = [
     { id: '0.3x', label: '0.3×' },
     { id: '0.5x', label: '0.5×' },
@@ -103,7 +78,29 @@ const SPEED_MODES = [
     { id: '3x',   label: '3×'   },
 ];
 
-// ── Stable viewers count (avoids re-randomise on render) ─────────────────
+// ── Destination options ───────────────────────────────────────────────────
+const DESTINATIONS = [
+    {
+        id: 'feed',
+        label: 'FEED',
+        sub: 'Permanent post',
+        icon: 'grid-outline',
+        color: '#3A86FF',
+        btnLabel: 'POST TO FEED',
+        btnTextColor: '#fff',
+    },
+    {
+        id: 'pulse',
+        label: 'PULSE',
+        sub: '24h · disappears',
+        icon: 'flash-outline',
+        color: '#FF006E',
+        btnLabel: 'DROP PULSE',
+        btnTextColor: '#fff',
+    },
+];
+
+// ── Stable viewers count ──────────────────────────────────────────────────
 function useStableViewers(sheet) {
     return useMemo(
         () => sheet?.viewers ?? Math.floor(Math.random() * 49000 + 1000),
@@ -112,8 +109,32 @@ function useStableViewers(sheet) {
     );
 }
 
+// ── 🆕 PreviewVideo Component (expo-video integration) ─────────────────────
+const PreviewVideo = ({ uri, style }) => {
+    const player = useVideoPlayer(uri, (p) => {
+        p.loop = true;
+        p.play();
+    });
+
+    return (
+        <VideoView
+            style={style}
+            player={player}
+            allowsFullscreen={false}
+            allowsPictureInPicture={false}
+            contentFit="cover"
+        />
+    );
+};
+
 // ─────────────────────────────────────────────────────────────────────────
 export const VideoLab = ({ sheet, onClose, isDark }) => {
+    // ── Store ──────────────────────────────────────────────────────────────
+    const uploadFile  = useAppStore(s => s.uploadFile);
+    const createPost  = useAppStore(s => s.createPost  ?? null);
+    const createPulse = useAppStore(s => s.createPulse ?? null);
+
+    // ── State ──────────────────────────────────────────────────────────────
     const [hasPermission,      setHasPermission]      = useState(null);
     const [hasAudioPermission, setHasAudioPermission] = useState(null);
     const [isRecording,        setIsRecording]        = useState(false);
@@ -122,30 +143,38 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
     const [kliqScore,          setKliqScore]          = useState(0);
     const [hypeCount,          setHypeCount]          = useState(0);
     const [selectedSpeed,      setSelectedSpeed]      = useState('1x');
+    const [selectedDuration,   setSelectedDuration]   = useState(60); // default 60s
     const [cameraFacing,       setCameraFacing]       = useState('front');
-    const [showSettings,       setShowSettings]       = useState(false);
-    const [isPosting,          setIsPosting]          = useState(false); // [FIX CRITICAL]
+    const [isPosting,          setIsPosting]          = useState(false);
+    const [publishTarget,      setPublishTarget]      = useState('feed');
 
-    const cameraRef      = useRef(null);
-    const timerRef       = useRef(null);
-    const scoreRef       = useRef(0);     // batch accumulator
-    const isLiveRef      = useRef(false); // [FIX] now actually used as a start-guard
-    const loopRef        = useRef(null);  // holds Animated.CompositeAnimation
+    // ── Refs ───────────────────────────────────────────────────────────────
+    const cameraRef          = useRef(null);
+    const timerRef           = useRef(null);
+    const scoreRef           = useRef(0);
+    const isLiveRef          = useRef(false);
+    const loopRef            = useRef(null);
+    const isMounted          = useRef(true);
+    const selectedDurationRef = useRef(60); // avoids stale closure in setInterval
 
-    const pulseAnim  = useRef(new Animated.Value(1)).current;
-    const scoreAnim  = useRef(new Animated.Value(1)).current;
-    const ringAnim   = useRef(new Animated.Value(0)).current;  // progress ring 0→1
+    const pulseAnim = useRef(new Animated.Value(1)).current;
+    const scoreAnim = useRef(new Animated.Value(1)).current;
+    const ringAnim  = useRef(new Animated.Value(0)).current;
 
-    const trend        = sheet?.trend   || '#VideoChallenge';
+    const trend        = sheet?.trend || '#VideoChallenge';
     const trendViewers = useStableViewers(sheet);
+    const destInfo     = DESTINATIONS.find(d => d.id === publishTarget);
 
-    // [FIX] Reactive — re-renders on rotation/resize, unlike the previous
-    // Dimensions.get('window') captured once at module load.
     const { height: SCREEN_HEIGHT } = useWindowDimensions();
+    const dynamicScreenStyle = { height: SCREEN_HEIGHT * 0.85 };
 
-    const uploadFile = useAppStore(state => state.uploadFile); // [FIX CRITICAL]
+    // Sync duration ref whenever state changes
+    useEffect(() => { selectedDurationRef.current = selectedDuration; }, [selectedDuration]);
 
-    // ── Permissions ───────────────────────────────────────────────────────
+    // Cleanup on unmount
+    useEffect(() => () => { isMounted.current = false; }, []);
+
+    // ── Permissions ────────────────────────────────────────────────────────
     useEffect(() => {
         (async () => {
             const cam   = await Camera.requestCameraPermissionsAsync();
@@ -155,24 +184,20 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         })();
     }, []);
 
-    // ── Recording engine (pulse + timer + score) ──────────────────────────
+    // ── Recording engine ───────────────────────────────────────────────────
     useEffect(() => {
         if (!isRecording) {
-            // Stop loops safely
-            if (loopRef.current) {
-                loopRef.current.stop();
-                loopRef.current = null;
-            }
+            if (loopRef.current) { loopRef.current.stop(); loopRef.current = null; }
             pulseAnim.setValue(1);
             ringAnim.setValue(0);
             clearInterval(timerRef.current);
-            isLiveRef.current = false; // [FIX] release the start-guard lock here too
+            isLiveRef.current = false;
             return;
         }
 
         isLiveRef.current = true;
 
-        // Pulse animation
+        // Pulse loop
         const loop = Animated.loop(
             Animated.sequence([
                 Animated.timing(pulseAnim, { toValue: 1.25, duration: 600, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
@@ -182,26 +207,33 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         loop.start();
         loopRef.current = loop;
 
-        // Progress ring animation over MAX_DURATION seconds
+        // Progress ring — uses the ref so it always gets the latest selected duration
         Animated.timing(ringAnim, {
             toValue: 1,
-            duration: MAX_DURATION * 1000,
+            duration: selectedDurationRef.current * 1000,
             easing: Easing.linear,
             useNativeDriver: false,
         }).start();
 
-        // Timer
+        // Timer + auto-stop
         timerRef.current = setInterval(() => {
-            setRecordingTime(prev => prev + 1);
+            setRecordingTime(prev => {
+                const next = prev + 1;
+                if (next >= selectedDurationRef.current) {
+                    clearInterval(timerRef.current);
+                    cameraRef.current?.stopRecording();
+                }
+                return next;
+            });
         }, 1000);
 
-        // Score accumulator — batch updates to avoid re-render storm
+        // Score accumulator
         const scoreInterval = setInterval(() => {
             scoreRef.current += Math.floor(Math.random() * 8) + 1;
             setKliqScore(scoreRef.current);
             Animated.sequence([
-                Animated.timing(scoreAnim, { toValue: 1.4, duration: 80,  useNativeDriver: true }),
-                Animated.timing(scoreAnim, { toValue: 1,   duration: 80,  useNativeDriver: true }),
+                Animated.timing(scoreAnim, { toValue: 1.4, duration: 80, useNativeDriver: true }),
+                Animated.timing(scoreAnim, { toValue: 1,   duration: 80, useNativeDriver: true }),
             ]).start();
         }, 500);
 
@@ -211,12 +243,8 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         };
     }, [isRecording]);
 
-    // ── Camera actions ────────────────────────────────────────────────────
+    // ── Camera actions ─────────────────────────────────────────────────────
     const startRecording = async () => {
-        // [FIX] isLiveRef now actually gates concurrent starts. Set synchronously,
-        // BEFORE any await, so a rapid double-tap (both calls reading the same
-        // stale `isRecording` closure before React re-renders) still gets blocked —
-        // ref writes are immediate; state updates are not.
         if (!cameraRef.current || isLiveRef.current) return;
         isLiveRef.current = true;
 
@@ -226,20 +254,16 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         scoreRef.current = 0;
         setIsRecording(true);
         try {
-            const data = await cameraRef.current.recordAsync({ maxDuration: MAX_DURATION });
-            setRecordedVideo(data.uri);
+            const data = await cameraRef.current.recordAsync({ maxDuration: selectedDuration });
+            if (isMounted.current) setRecordedVideo(data.uri);
         } catch (error) {
-            console.error('[VideoLab] Record error:', error);
+            if (__DEV__) console.error('[VideoLab] Record error:', error);
         }
-        setIsRecording(false);
-        // isLiveRef.current is reset to false by the recording-engine effect's
-        // (!isRecording) branch above — single source of truth for the unlock.
+        if (isMounted.current) setIsRecording(false);
     };
 
     const stopRecording = () => {
-        if (cameraRef.current && isRecording) {
-            cameraRef.current.stopRecording();
-        }
+        if (cameraRef.current && isRecording) cameraRef.current.stopRecording();
     };
 
     const handleRetake = () => {
@@ -250,31 +274,67 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         scoreRef.current = 0;
     };
 
-    // [FIX CRITICAL] Was: `alert(...)` (crashes on native) + the video was never
-    // uploaded anywhere. Now uploads via uploadFile() and gives real feedback.
-    const handlePostVideo = useCallback(async () => {
-        if (!recordedVideo || isPosting) return;
+    // ── Publish (Feed or Pulse) ────────────────────────────────────────────
+    const handlePublish = useCallback(async () => {
+        if (!recordedVideo || !publishTarget || isPosting) return;
         setIsPosting(true);
         try {
             const videoUrl = await uploadFile(recordedVideo, 'trend_video');
             if (!videoUrl) throw new Error('Upload returned no URL');
 
-            // TODO: wire to the real "create trend post" backend action once it
-            // exists, e.g. useAppStore.getState().createTrendPost({ trend, videoUrl }).
-            // The video itself is now safely uploaded; only post-creation remains.
-            if (__DEV__) {
-                console.warn(`[VideoLab] Video uploaded to ${videoUrl}, but no createTrendPost action is wired yet.`);
+            if (publishTarget === 'feed') {
+                if (!createPost) throw new Error('createPost action not found in store');
+                await createPost({
+                    content: trend,
+                    mediaUrls: [videoUrl],
+                    mediaType: 'video',
+                    trend,
+                });
+            } else {
+                if (!createPulse) throw new Error('createPulse action not found in store');
+                await createPulse({
+                    media: videoUrl,
+                    mediaType: 'video',
+                    trend,
+                });
             }
-            Toast.show({ type: 'success', text1: `Dropping to ${trend}! 🚀`, text2: 'Your video is uploading.' });
+
+            Toast.show({
+                type: 'success',
+                text1: publishTarget === 'feed' ? `Dropping to ${trend}! 🚀` : 'Video Pulse is live! ⚡',
+                text2: 'Processing your clip…',
+            });
             onClose();
         } catch (error) {
-            if (__DEV__) console.error('[VideoLab] Post video failed:', error);
-            Toast.show({ type: 'error', text1: 'Could not post video', text2: 'Please try again.' });
+            if (__DEV__) console.error('[VideoLab] Publish failed:', error);
+            Toast.show({
+                type: 'error',
+                text1: 'Could not publish',
+                text2: error?.message ?? 'Please try again.',
+            });
         } finally {
-            setIsPosting(false);
+            if (isMounted.current) setIsPosting(false);
         }
-    }, [recordedVideo, isPosting, uploadFile, trend, onClose]);
+    }, [recordedVideo, publishTarget, isPosting, uploadFile, createPost, createPulse, trend, onClose]);
 
+    // ── Save to Device ─────────────────────────────────────────────────────
+    const handleSaveToDevice = useCallback(async () => {
+        if (!recordedVideo) return;
+        try {
+            const { status } = await MediaLibrary.requestPermissionsAsync();
+            if (status !== 'granted') {
+                Toast.show({ type: 'error', text1: 'Gallery permission denied', text2: 'Enable in device Settings.' });
+                return;
+            }
+            await MediaLibrary.saveToLibraryAsync(recordedVideo);
+            Toast.show({ type: 'success', text1: '💾 Video saved to Gallery!' });
+        } catch (error) {
+            if (__DEV__) console.error('[VideoLab] Save failed:', error);
+            Toast.show({ type: 'error', text1: 'Save failed', text2: 'Please try again.' });
+        }
+    }, [recordedVideo]);
+
+    // ── Helpers ────────────────────────────────────────────────────────────
     const triggerHype = useCallback(() => {
         setHypeCount(prev => prev + 1);
         Animated.sequence([
@@ -283,28 +343,16 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         ]).start();
     }, []);
 
-    const flipCamera = useCallback(() => {
-        setCameraFacing(prev => (prev === 'front' ? 'back' : 'front'));
-    }, []);
+    const flipCamera = useCallback(() =>
+        setCameraFacing(prev => prev === 'front' ? 'back' : 'front'), []);
 
-    // ── Helpers ───────────────────────────────────────────────────────────
     const formatTime = (secs) => {
         const m = Math.floor(secs / 60);
         const s = secs % 60;
         return `${m}:${s < 10 ? '0' : ''}${s}`;
     };
 
-    // Progress ring interpolation (stroke-dashoffset style via border)
-    const ringProgress = ringAnim.interpolate({
-        inputRange:  [0, 1],
-        outputRange: ['0%', '100%'],
-    });
-
-    // [FIX] height now computed from the reactive hook value, merged at each
-    // call site rather than baked into the static StyleSheet object.
-    const dynamicScreenStyle = { height: SCREEN_HEIGHT * 0.85 };
-
-    // ── Guards ────────────────────────────────────────────────────────────
+    // ── Guards ─────────────────────────────────────────────────────────────
     if (hasPermission === null || hasAudioPermission === null) {
         return (
             <View style={[styles.loadingScreen, dynamicScreenStyle]}>
@@ -323,15 +371,18 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
         );
     }
 
-    // ── Preview screen ────────────────────────────────────────────────────
+    // ── Preview Screen ────────────────────────────────────────────────     if (recordedVideo) {
     if (recordedVideo) {
         return (
             <View style={[styles.container, dynamicScreenStyle]}>
                 <SafeAreaView style={{ flex: 1 }}>
+
+                    {/* Header */}
                     <View style={styles.previewHeader}>
                         <TouchableOpacity
                             onPress={handleRetake}
                             style={styles.iconBtn}
+                            disabled={isPosting}
                             accessibilityLabel="Discard and retake"
                         >
                             <Ionicons name="close" size={28} color="#fff" />
@@ -342,24 +393,72 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                             <Text style={styles.trendTitle}>{trend}</Text>
                         </View>
 
-                        <View style={styles.scoreChip}>
-                            <Text style={styles.scoreChipLabel}>KLIQ</Text>
+                        {/* Save to device */}
+                        <TouchableOpacity
+                            style={styles.iconBtn}
+                            onPress={handleSaveToDevice}
+                            accessibilityLabel="Save video to device"
+                        >
+                            <Ionicons name="download-outline" size={22} color="#fff" />
+                        </TouchableOpacity>
+                    </View>
+
+                    {/* Video preview using expo-video */}
+                    <View style={styles.videoPreviewWrap}>
+                        {Platform.OS === 'web' ? (
+                            <video src={recordedVideo} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls autoPlay playsInline />
+                        ) : (
+                            <PreviewVideo uri={recordedVideo} style={StyleSheet.absoluteFill} />
+                        )}
+                        <View style={styles.scanlineOverlay} pointerEvents="none" />
+
+                        {/* KLIQ score badge */}
+                        <View style={styles.scoreChipOverlay}>
+                            <Text style={styles.scoreChipLabel}>KLIQ SCORE</Text>
                             <Text style={styles.scoreChipValue}>{kliqScore.toLocaleString()}</Text>
                         </View>
                     </View>
 
-                    <View style={styles.videoPreviewWrap}>
-                        <Video
-                            source={{ uri: recordedVideo }}
-                            style={StyleSheet.absoluteFill}
-                            resizeMode="cover"
-                            isLooping
-                            shouldPlay
-                        />
-                        {/* Scanline overlay */}
-                        <View style={styles.scanlineOverlay} pointerEvents="none" />
+                    {/* Destination picker */}
+                    <View style={styles.destinationSection}>
+                        <Text style={styles.destinationLabel}>PUBLISH TO</Text>
+                        <View style={styles.destinationRow}>
+                            {DESTINATIONS.map(dest => (
+                                <TouchableOpacity
+                                    key={dest.id}
+                                    onPress={() => setPublishTarget(dest.id)}
+                                    style={[
+                                        styles.destCard,
+                                        publishTarget === dest.id && {
+                                            borderColor: dest.color,
+                                            backgroundColor: `${dest.color}1A`,
+                                            shadowColor: dest.color,
+                                            shadowOpacity: 0.45,
+                                            shadowRadius: 16,
+                                            elevation: 10,
+                                        },
+                                    ]}
+                                    disabled={isPosting}
+                                    accessibilityLabel={`Publish to ${dest.label}`}
+                                >
+                                    <Ionicons
+                                        name={dest.icon}
+                                        size={22}
+                                        color={publishTarget === dest.id ? dest.color : '#444'}
+                                    />
+                                    <Text style={[
+                                        styles.destLabel,
+                                        publishTarget === dest.id && { color: dest.color },
+                                    ]}>
+                                        {dest.label}
+                                    </Text>
+                                    <Text style={styles.destSub}>{dest.sub}</Text>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
                     </View>
 
+                    {/* Action footer */}
                     <View style={styles.previewFooter}>
                         <TouchableOpacity
                             style={styles.retakeBtn}
@@ -372,27 +471,32 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={[styles.postBtn, isPosting && { opacity: 0.6 }]}
-                            onPress={handlePostVideo}
-                            disabled={isPosting}
-                            accessibilityLabel="Post video to trend"
+                            style={[
+                                styles.postBtn,
+                                destInfo && { backgroundColor: destInfo.color, shadowColor: destInfo.color },
+                                isPosting && { opacity: 0.55 },
+                            ]}
+                            onPress={handlePublish}
+                            disabled={isPosting || !publishTarget}
+                            accessibilityLabel="Publish video"
                         >
                             {isPosting ? (
-                                <ActivityIndicator size="small" color="#000" />
+                                <ActivityIndicator size="small" color="#fff" />
                             ) : (
                                 <>
-                                    <Ionicons name="rocket" size={18} color="#000" />
-                                    <Text style={styles.postBtnText}>DROP IT</Text>
+                                    <Ionicons name="rocket" size={18} color="#fff" />
+                                    <Text style={styles.postBtnText}>{destInfo?.btnLabel ?? 'PUBLISH'}</Text>
                                 </>
                             )}
                         </TouchableOpacity>
                     </View>
+
                 </SafeAreaView>
             </View>
         );
     }
 
-    // ── Recording screen ──────────────────────────────────────────────────
+    // ── Recording Screen ───────────────────────────────────────────────────
     return (
         <View style={[styles.container, dynamicScreenStyle]}>
             <CameraView
@@ -400,10 +504,9 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                 facing={cameraFacing}
                 ref={cameraRef}
             >
-                {/* Scanline shader */}
                 <View style={styles.scanlineOverlay} pointerEvents="none" />
 
-                {/* Corner reticles */}
+                {/* AI corner reticles */}
                 <View style={styles.aiOverlay} pointerEvents="none">
                     <View style={styles.cornerTL} />
                     <View style={styles.cornerTR} />
@@ -413,7 +516,7 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
 
                 <SafeAreaView style={{ flex: 1, justifyContent: 'space-between' }}>
 
-                    {/* ── Header ── */}
+                    {/* Header */}
                     <View style={styles.header}>
                         <TouchableOpacity
                             onPress={onClose}
@@ -442,7 +545,7 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                         </TouchableOpacity>
                     </View>
 
-                    {/* ── Gamification HUD ── */}
+                    {/* Gamification HUD */}
                     <View style={styles.scoreHUDContainer} pointerEvents="none">
                         <Text style={styles.aiText}>VIRAL POTENTIAL TRACKER</Text>
                         <View style={styles.scoreHUDRow}>
@@ -466,14 +569,53 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                                         <Text style={[styles.scoreStatValue, { color: '#FF006E' }]}>
                                             {formatTime(recordingTime)}
                                         </Text>
-                                        <Text style={styles.scoreStatLabel}>RECORDING</Text>
+                                        <Text style={styles.scoreStatLabel}>
+                                            / {formatTime(selectedDuration)}
+                                        </Text>
                                     </View>
                                 </>
                             )}
                         </View>
                     </View>
 
-                    {/* ── Speed Mode Bar ── */}
+                    {/* Duration picker (hidden while recording) */}
+                    {!isRecording && (
+                        <View style={styles.durationBar}>
+                            <Text style={styles.durationBarLabel}>MAX DURATION</Text>
+                            <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                contentContainerStyle={{ paddingHorizontal: 20, gap: 8 }}
+                            >
+                                {DURATIONS.map(d => (
+                                    <TouchableOpacity
+                                        key={d.id}
+                                        onPress={() => setSelectedDuration(d.id)}
+                                        style={[
+                                            styles.durationPill,
+                                            selectedDuration === d.id && styles.durationPillActive,
+                                        ]}
+                                        accessibilityLabel={`Set max duration to ${d.label}`}
+                                    >
+                                        <Text style={[
+                                            styles.durationPillText,
+                                            selectedDuration === d.id && { color: '#00F5D4' },
+                                        ]}>
+                                            {d.label}
+                                        </Text>
+                                        <Text style={[
+                                            styles.durationPillSub,
+                                            selectedDuration === d.id && { color: 'rgba(0,245,212,0.6)' },
+                                        ]}>
+                                            {d.sub}
+                                        </Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </ScrollView>
+                        </View>
+                    )}
+
+                    {/* Speed mode bar */}
                     <View style={styles.speedBar}>
                         <ScrollView
                             horizontal
@@ -488,14 +630,12 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                                         styles.speedPill,
                                         selectedSpeed === mode.id && styles.speedPillActive,
                                     ]}
-                                    accessibilityLabel={`Set speed to ${mode.label}`}
+                                    accessibilityLabel={`Speed: ${mode.label}`}
                                 >
-                                    <Text
-                                        style={[
-                                            styles.speedPillText,
-                                            selectedSpeed === mode.id && { color: '#00F5D4' },
-                                        ]}
-                                    >
+                                    <Text style={[
+                                        styles.speedPillText,
+                                        selectedSpeed === mode.id && { color: '#00F5D4' },
+                                    ]}>
                                         {mode.label}
                                     </Text>
                                 </TouchableOpacity>
@@ -503,9 +643,10 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                         </ScrollView>
                     </View>
 
-                    {/* ── Controls ── */}
+                    {/* Controls */}
                     <View style={styles.footer}>
                         <View style={styles.recordActionRow}>
+
                             {/* Hype */}
                             <TouchableOpacity
                                 activeOpacity={0.7}
@@ -516,16 +657,13 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                                 <Ionicons name="flame" size={24} color="#FF006E" />
                             </TouchableOpacity>
 
-                            {/* Shutter with progress ring */}
+                            {/* Shutter + progress ring */}
                             <View style={styles.shutterStack}>
                                 {isRecording && (
                                     <Animated.View
                                         style={[
                                             styles.progressRingTrack,
-                                            {
-                                                borderColor: '#FF006E',
-                                                transform: [{ scale: pulseAnim }],
-                                            },
+                                            { transform: [{ scale: pulseAnim }] },
                                         ]}
                                     />
                                 )}
@@ -539,10 +677,7 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                                     ]}
                                 >
                                     <TouchableOpacity
-                                        style={[
-                                            styles.recordBtn,
-                                            isRecording && styles.recordingActive,
-                                        ]}
+                                        style={[styles.recordBtn, isRecording && styles.recordingActive]}
                                         onPress={isRecording ? stopRecording : startRecording}
                                         accessibilityLabel={isRecording ? 'Stop recording' : 'Start recording'}
                                     >
@@ -551,7 +686,7 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
                                 </Animated.View>
                             </View>
 
-                            {/* Flip on right side */}
+                            {/* Gallery-style icon placeholder */}
                             <TouchableOpacity
                                 style={styles.hypeActionBtn}
                                 onPress={flipCamera}
@@ -568,10 +703,9 @@ export const VideoLab = ({ sheet, onClose, isDark }) => {
     );
 };
 
-// ── Styles ────────────────────────────────────────────────────────────────
+// ── Styles ─────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
     container: {
-        // height applied via dynamicScreenStyle at each render call site — see above.
         width: '100%',
         backgroundColor: '#050505',
         overflow: 'hidden',
@@ -580,7 +714,6 @@ const styles = StyleSheet.create({
         borderColor: '#1F1F22',
     },
     loadingScreen: {
-        // height applied via dynamicScreenStyle at each render call site — see above.
         width: '100%',
         backgroundColor: '#000',
         justifyContent: 'center',
@@ -595,9 +728,6 @@ const styles = StyleSheet.create({
         lineHeight: 22,
     },
 
-    // [FIX] Scanline aesthetic shader — backgroundImage is a web-only CSS
-    // property with no native RN equivalent; it silently did nothing on iOS/
-    // Android. Scoped to web so the gap is intentional, not silently broken.
     scanlineOverlay: Platform.OS === 'web' ? {
         ...StyleSheet.absoluteFillObject,
         backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.06) 2px, rgba(0,0,0,0.06) 4px)',
@@ -607,7 +737,7 @@ const styles = StyleSheet.create({
         pointerEvents: 'none',
     },
 
-    // AI corner reticles
+    // AI corners
     aiOverlay: {
         ...StyleSheet.absoluteFillObject,
         margin: 20,
@@ -629,23 +759,18 @@ const styles = StyleSheet.create({
     },
     headerCenter: { alignItems: 'center' },
     iconBtn: {
-        width: 44,
-        height: 44,
+        width: 44, height: 44,
         borderRadius: 22,
         backgroundColor: 'rgba(0,0,0,0.5)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: '#333',
+        justifyContent: 'center', alignItems: 'center',
+        borderWidth: 1, borderColor: '#333',
     },
     trendLiveBadge: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: 'rgba(0,245,212,0.15)',
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        borderRadius: 12,
-        marginBottom: 4,
+        paddingHorizontal: 10, paddingVertical: 4,
+        borderRadius: 12, marginBottom: 4,
     },
     liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#00F5D4', marginRight: 6 },
     liveText: { fontSize: 10, color: '#00F5D4', fontWeight: '900', letterSpacing: 1 },
@@ -666,11 +791,9 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: 'rgba(0,0,0,0.5)',
-        paddingHorizontal: 20,
-        paddingVertical: 10,
+        paddingHorizontal: 20, paddingVertical: 10,
         borderRadius: 20,
-        borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.1)',
+        borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)',
         gap: 20,
     },
     scoreStat: { alignItems: 'center' },
@@ -685,104 +808,96 @@ const styles = StyleSheet.create({
     },
     scoreStatLabel: { color: '#666', fontSize: 9, fontWeight: '900', letterSpacing: 1, marginTop: 2 },
 
+    // Duration picker
+    durationBar: { marginBottom: 6 },
+    durationBarLabel: {
+        color: '#444',
+        fontSize: 9,
+        fontWeight: '900',
+        letterSpacing: 2,
+        marginLeft: 20,
+        marginBottom: 8,
+    },
+    durationPill: {
+        alignItems: 'center',
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: 18,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+        borderWidth: 1,
+        borderColor: 'transparent',
+        gap: 2,
+    },
+    durationPillActive: {
+        backgroundColor: 'rgba(0,245,212,0.1)',
+        borderColor: '#00F5D4',
+    },
+    durationPillText: {
+        color: '#777',
+        fontSize: 13,
+        fontWeight: '900',
+        letterSpacing: 0.5,
+    },
+    durationPillSub: {
+        color: '#444',
+        fontSize: 9,
+        fontWeight: '700',
+    },
+
     // Speed bar
     speedBar: { marginBottom: 12 },
     speedPill: {
-        paddingHorizontal: 14,
-        paddingVertical: 7,
+        paddingHorizontal: 14, paddingVertical: 7,
         borderRadius: 20,
         backgroundColor: 'rgba(255,255,255,0.08)',
-        borderWidth: 1,
-        borderColor: 'transparent',
+        borderWidth: 1, borderColor: 'transparent',
     },
     speedPillActive: {
         backgroundColor: 'rgba(0,245,212,0.12)',
         borderColor: '#00F5D4',
     },
-    speedPillText: {
-        color: '#888',
-        fontSize: 12,
-        fontWeight: '900',
-        letterSpacing: 1,
-    },
+    speedPillText: { color: '#888', fontSize: 12, fontWeight: '900', letterSpacing: 1 },
 
-    // Recording controls
+    // Controls
     footer: { paddingBottom: 40, alignItems: 'center' },
-    recordActionRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 24,
-    },
+    recordActionRow: { flexDirection: 'row', alignItems: 'center', gap: 24 },
     shutterStack: { position: 'relative', width: 90, height: 90, justifyContent: 'center', alignItems: 'center' },
     progressRingTrack: {
         position: 'absolute',
-        width: 90,
-        height: 90,
-        borderRadius: 45,
-        borderWidth: 3,
-        borderColor: '#FF006E',
+        width: 90, height: 90, borderRadius: 45,
+        borderWidth: 3, borderColor: '#FF006E',
         opacity: 0.6,
     },
     recordOuterRing: {
-        width: 84,
-        height: 84,
-        borderRadius: 42,
+        width: 84, height: 84, borderRadius: 42,
         borderWidth: 4,
-        justifyContent: 'center',
-        alignItems: 'center',
+        justifyContent: 'center', alignItems: 'center',
         backgroundColor: 'rgba(0,0,0,0.3)',
     },
     recordBtn: {
-        width: 66,
-        height: 66,
-        borderRadius: 33,
+        width: 66, height: 66, borderRadius: 33,
         backgroundColor: '#00F5D4',
-        justifyContent: 'center',
-        alignItems: 'center',
-        shadowColor: '#00F5D4',
-        shadowOpacity: 0.8,
-        shadowRadius: 15,
+        justifyContent: 'center', alignItems: 'center',
+        shadowColor: '#00F5D4', shadowOpacity: 0.8, shadowRadius: 15,
     },
-    recordingActive: {
-        borderRadius: 14,
-        backgroundColor: '#FF006E',
-        shadowColor: '#FF006E',
-    },
+    recordingActive: { borderRadius: 14, backgroundColor: '#FF006E', shadowColor: '#FF006E' },
     stopSquare: { width: 24, height: 24, backgroundColor: '#fff', borderRadius: 4 },
     hypeActionBtn: {
-        width: 50,
-        height: 50,
-        borderRadius: 25,
+        width: 50, height: 50, borderRadius: 25,
         backgroundColor: 'rgba(255,0,110,0.12)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: 'rgba(255,0,110,0.25)',
+        justifyContent: 'center', alignItems: 'center',
+        borderWidth: 1, borderColor: 'rgba(255,0,110,0.25)',
     },
 
     // Preview
     trendPill: {
-        flexDirection: 'row',
-        alignItems: 'center',
+        flexDirection: 'row', alignItems: 'center',
         backgroundColor: 'rgba(0,245,212,0.15)',
-        paddingHorizontal: 16,
-        paddingVertical: 8,
+        paddingHorizontal: 16, paddingVertical: 8,
         borderRadius: 20,
-        borderWidth: 1,
-        borderColor: '#00F5D4',
+        borderWidth: 1, borderColor: '#00F5D4',
     },
     trendTitle: { color: '#00F5D4', fontWeight: '900', fontSize: 14, letterSpacing: 0.5 },
-    scoreChip: {
-        alignItems: 'center',
-        backgroundColor: 'rgba(0,0,0,0.5)',
-        paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 14,
-        borderWidth: 1,
-        borderColor: '#333',
-    },
-    scoreChipLabel: { color: '#666', fontSize: 8, fontWeight: '900', letterSpacing: 1 },
-    scoreChipValue: { color: '#00F5D4', fontSize: 14, fontWeight: '900' },
 
     previewHeader: {
         flexDirection: 'row',
@@ -790,7 +905,7 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         paddingHorizontal: 20,
         paddingTop: 15,
-        paddingBottom: 15,
+        paddingBottom: 10,
     },
     videoPreviewWrap: {
         flex: 1,
@@ -799,39 +914,78 @@ const styles = StyleSheet.create({
         marginHorizontal: 15,
         overflow: 'hidden',
     },
+    scoreChipOverlay: {
+        position: 'absolute',
+        top: 12,
+        right: 12,
+        alignItems: 'center',
+        backgroundColor: 'rgba(0,0,0,0.65)',
+        paddingHorizontal: 12, paddingVertical: 6,
+        borderRadius: 14,
+        borderWidth: 1, borderColor: '#333',
+    },
+    scoreChipLabel: { color: '#666', fontSize: 8, fontWeight: '900', letterSpacing: 1 },
+    scoreChipValue: { color: '#00F5D4', fontSize: 14, fontWeight: '900' },
+
+    // Destination picker
+    destinationSection: {
+        paddingHorizontal: 20,
+        paddingTop: 14,
+        paddingBottom: 10,
+    },
+    destinationLabel: {
+        color: '#444',
+        fontSize: 9,
+        fontWeight: '900',
+        letterSpacing: 2.5,
+        marginBottom: 10,
+    },
+    destinationRow: { flexDirection: 'row', gap: 12 },
+    destCard: {
+        flex: 1,
+        alignItems: 'center',
+        paddingVertical: 13,
+        paddingHorizontal: 12,
+        borderRadius: 20,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderWidth: 1,
+        borderColor: '#222',
+        gap: 5,
+    },
+    destLabel: { color: '#555', fontSize: 11, fontWeight: '900', letterSpacing: 1.5, marginTop: 2 },
+    destSub: { color: '#333', fontSize: 9, fontWeight: '700' },
+
     previewFooter: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingHorizontal: 20,
-        paddingVertical: 20,
+        paddingVertical: 14,
+        gap: 12,
     },
     retakeBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: 'rgba(255,255,255,0.12)',
-        paddingHorizontal: 22,
-        paddingVertical: 14,
+        paddingHorizontal: 22, paddingVertical: 14,
         borderRadius: 24,
         gap: 8,
-        borderWidth: 1,
-        borderColor: '#333',
+        borderWidth: 1, borderColor: '#333',
     },
     btnText: { color: '#fff', fontSize: 14, fontWeight: '900', letterSpacing: 1 },
     postBtn: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         backgroundColor: '#00F5D4',
-        paddingHorizontal: 28,
-        paddingVertical: 14,
+        paddingHorizontal: 22, paddingVertical: 14,
         borderRadius: 24,
-        minWidth: 110,
         gap: 8,
         shadowColor: '#00F5D4',
         shadowOpacity: 0.55,
         shadowRadius: 18,
         elevation: 8,
     },
-    postBtnText: { color: '#000', fontSize: 15, fontWeight: '900', letterSpacing: 1 },
+    postBtnText: { color: '#fff', fontSize: 14, fontWeight: '900', letterSpacing: 1 },
 });

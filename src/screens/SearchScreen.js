@@ -1,6 +1,12 @@
 // client/src/screens/SearchScreen.js
 // Production v7.0 — Full refactor: dark mode tokens, stable keys, category filters fixed,
 // persistent recent searches, error state, accessibility, orientation-safe layout.
+//
+// [v7.1 — Engineering Audit Fix]:
+//   • [FIX MEDIUM] filteredResults useMemo split into normalizedResults +
+//     filteredResults. See comment above normalizedResults for why the
+//     combined version made fallback-id items unstable across category
+//     filter switches.
 
 import React, {
   useState,
@@ -321,24 +327,37 @@ export default function SearchScreen({ onClose, onNavigate }) {
     setActiveCategory('all');
   }, []);
 
-  // ── Filtered results ─────────────────────────────────────────────────────
-  // FIX: 'posts' and 'events' categories previously fell through to `return true`
-  //      (showing ALL items) because the filter had no branch for them.
-  const filteredResults = useMemo(() => {
+  // ── Normalized results ───────────────────────────────────────────────────
+  // [FIX MEDIUM] Split out of the combined useMemo that used to live here.
+  // That version depended on [searchItemsData, activeCategory] together, so
+  // switching a filter pill re-ran dataArray.map(normalizeResultItem) on
+  // unchanged data. normalizeResultItem's fallback ids come from a
+  // module-level counter (_fallbackCounter above), so any item without a
+  // real id/_id got a NEW fallback id on every category switch — FlatList
+  // then treats it as a brand-new item (remount, lost React.memo(ResultItem)
+  // optimization) even though nothing about the underlying data changed.
+  // Normalizing now depends only on searchItemsData, so fallback ids stay
+  // stable across filter-pill taps and only change when new results arrive.
+  const normalizedResults = useMemo(() => {
     const raw = searchItemsData?.Search ?? searchItemsData ?? [];
     const dataArray = Array.isArray(raw)
       ? raw
       : [...(raw.users ?? []), ...(raw.groups ?? []), ...(raw.posts ?? []), ...(raw.events ?? [])];
 
-    const normalised = dataArray.map(normalizeResultItem);
+    return dataArray.map(normalizeResultItem);
+  }, [searchItemsData]);
 
-    if (activeCategory === 'all') return normalised;
-    if (activeCategory === 'people') return normalised.filter(item => item.isUser);
-    if (activeCategory === 'groups') return normalised.filter(item => item.isGroup);
-    if (activeCategory === 'posts')  return normalised.filter(item => item.isPost);
-    if (activeCategory === 'events') return normalised.filter(item => item.isEvent);
-    return normalised;
-  }, [searchItemsData, activeCategory]);
+  // ── Filtered results ─────────────────────────────────────────────────────
+  // FIX: 'posts' and 'events' categories previously fell through to `return true`
+  //      (showing ALL items) because the filter had no branch for them.
+  const filteredResults = useMemo(() => {
+    if (activeCategory === 'all') return normalizedResults;
+    if (activeCategory === 'people') return normalizedResults.filter(item => item.isUser);
+    if (activeCategory === 'groups') return normalizedResults.filter(item => item.isGroup);
+    if (activeCategory === 'posts')  return normalizedResults.filter(item => item.isPost);
+    if (activeCategory === 'events') return normalizedResults.filter(item => item.isEvent);
+    return normalizedResults;
+  }, [normalizedResults, activeCategory]);
 
   // ── renderResultItem for FlatList ────────────────────────────────────────
   const renderResultItem = useCallback(({ item }) => (

@@ -5,9 +5,11 @@
 //   • [FIX CRITICAL-1] fetchRadarData: GPS coordinates moved from query params to
 //                      POST body (prevents logging in server/CDN/browser history).
 //                      Precision rounded to 4 decimal places (~11m — sufficient for radar).
-//   • [FIX CRITICAL-2] findStreamRouletteMatch: 30s timeout ID stored in
-//                      `_rouletteTimeoutId` and cleared in onRouletteMatchReceived,
-//                      preventing stale Toast + state mutation after socket match arrives.
+//   • [ARCH FIX v5.4] findStreamRouletteMatch / onRouletteMatchReceived / rouletteMatch
+//                      removed entirely — this was a dead, disconnected duplicate of the
+//                      roulette flow that actually lives in chatSlice.js (which is what
+//                      the UI and the server socket contract are both wired to). See
+//                      the 🎲 VIBE ROULETTE section below for the full rationale.
 //   • [FIX MEDIUM-6]  updateSetting: rollback optimistic local change on API failure.
 //                      Critical for privacy settings like ghostMode.
 //   • [FIX MEDIUM-7]  award(): deduction toast type changed 'error' → 'info'.
@@ -100,10 +102,6 @@ export const _resetGpsState = () => {
     lastSyncedCoords = null;
 };
 
-// [FIX CRITICAL-2] Roulette timeout ID stored at module level so it can be
-// cleared when a socket match arrives before the 30s window expires.
-let _rouletteTimeoutId = null;
-
 // ─────────────────────────────────────────────────────────────
 // User-cache TTL — prevents serving indefinitely-stale profiles
 // ─────────────────────────────────────────────────────────────
@@ -162,6 +160,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     motoReminders:   true,
     darkMode:        false,
     notifications:   true,
+    matchOptIn:      false, // ⭐️ NEW: Tracks if the user agreed to the Kliq Match terms
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -231,6 +230,104 @@ export const useAppStore = create(
                         text1: `${pointsToAdd} PTS`,
                         text2: 'Point removed.',
                     });
+                }
+            },
+
+            // ==========================================
+            // 🎁 POINTS ECONOMY (gifting / redeem / catalog)
+            // ==========================================
+            rewardCatalog:          [],
+            isRewardCatalogLoading: false,
+            pointsHistory:          [],
+            isPointsHistoryLoading: false,
+
+            /**
+             * Send points to another user. Optimistic deduction locally;
+             * rolled back on failure (same pattern as updateSetting).
+             * Returns true on success, false otherwise.
+             */
+            giftPoints: async (toUserId, amount, relatedEntity) => {
+                const prevPoints = get().points;
+
+                if (!toUserId || !amount || amount <= 0) {
+                    if (__DEV__) console.warn('[Store] giftPoints: invalid args', { toUserId, amount });
+                    return false;
+                }
+                if (prevPoints < amount) {
+                    Toast.show({ type: 'error', text1: 'Not enough points', text2: `You need ${amount} PTS to send this gift.` });
+                    return false;
+                }
+
+                // Optimistic UI: deduct immediately so the gift animation feels instant
+                set({ points: prevPoints - amount });
+
+                try {
+                    await fetchAPI('/points/gift', {
+                        method: 'POST',
+                        body: JSON.stringify({ toUserId, amount, relatedEntity }),
+                    });
+                    Toast.show({ type: 'success', text1: '🎁 Gift sent!', text2: `${amount} PTS sent.` });
+                    return true;
+                } catch (error) {
+                    // Rollback on failure — server rejected (daily cap, insufficient funds, etc.)
+                    set({ points: prevPoints });
+                    if (__DEV__) console.error('[Store] giftPoints failed:', error);
+                    Toast.show({ type: 'error', text1: 'Gift failed', text2: error?.message || 'Please try again.' });
+                    return false;
+                }
+            },
+
+            /**
+             * Redeem a catalog reward (badge / premium days / theme) with points.
+             * Not optimistic — cost varies per reward and server is source of truth
+             * for badges/subscriptionEnd, so we just refetch `me` on success.
+             */
+            redeemReward: async (rewardKey) => {
+                try {
+                    const result = await fetchAPI('/points/redeem', {
+                        method: 'POST',
+                        body: JSON.stringify({ rewardKey }),
+                    });
+                    // authSlice.fetchUserDataAndMotivation() re-pulls /users/me and sets
+                    // user + points + streak + badges together — this is the correct,
+                    // confirmed way to refresh state after a redeem that may have
+                    // changed badges or user.subscriptionEnd (PREMIUM_DAYS rewards).
+                    await get().fetchUserDataAndMotivation?.();
+
+                    Toast.show({ type: 'success', text1: '✨ Redeemed!', text2: result?.reward?.key || 'Reward unlocked.' });
+                    return true;
+                } catch (error) {
+                    if (__DEV__) console.error('[Store] redeemReward failed:', error);
+                    Toast.show({ type: 'error', text1: 'Redeem failed', text2: error?.message || 'Please try again.' });
+                    return false;
+                }
+            },
+
+            fetchRewardCatalog: async () => {
+                if (get().isRewardCatalogLoading) return;
+                set({ isRewardCatalogLoading: true });
+                try {
+                    const data = await fetchAPI('/points/catalog');
+                    set({ rewardCatalog: Array.isArray(data) ? data : [] });
+                } catch (error) {
+                    if (__DEV__) console.warn('[Store] fetchRewardCatalog failed:', error?.message);
+                    set({ rewardCatalog: [] });
+                } finally {
+                    set({ isRewardCatalogLoading: false });
+                }
+            },
+
+            fetchPointsHistory: async () => {
+                if (get().isPointsHistoryLoading) return;
+                set({ isPointsHistoryLoading: true });
+                try {
+                    const data = await fetchAPI('/points/history');
+                    set({ pointsHistory: Array.isArray(data) ? data : [] });
+                } catch (error) {
+                    if (__DEV__) console.warn('[Store] fetchPointsHistory failed:', error?.message);
+                    set({ pointsHistory: [] });
+                } finally {
+                    set({ isPointsHistoryLoading: false });
                 }
             },
 
@@ -623,87 +720,18 @@ export const useAppStore = create(
             // ==========================================
             // 🎲 VIBE ROULETTE
             // ==========================================
-            isRouletteSearching: false,
-            rouletteMatch:       null,
-
-            /**
-             * Find a live stream roulette match.
-             * POST /live/roulette → { match: { roomId, roomName, trend } } | { queued: true }
-             * On match  → stores rouletteMatch; caller (HomeScreen) watches rouletteMatch to navigate.
-             * On queued → Toast shown; socket event 'roulette_match' should call onRouletteMatchReceived.
-             */
-            findStreamRouletteMatch: async () => {
-                const { isRouletteSearching } = get();
-                if (isRouletteSearching) return; // prevent double-tap
-
-                // [FIX CRITICAL-2] Clear any previous queued timeout before starting a new search.
-                if (_rouletteTimeoutId) {
-                    clearTimeout(_rouletteTimeoutId);
-                    _rouletteTimeoutId = null;
-                }
-
-                set({ isRouletteSearching: true, rouletteMatch: null });
-
-                try {
-                    const data = await fetchAPI('/live/roulette', { method: 'POST' });
-
-                    if (data?.match) {
-                        set({ rouletteMatch: data.match, isRouletteSearching: false });
-                        Toast.show({
-                            type:  'success',
-                            text1: '⚡ Vibe Match Found!',
-                            text2: `Joining ${data.match.roomName || 'a live room'}…`,
-                        });
-                    } else if (data?.queued) {
-                        Toast.show({
-                            type:  'info',
-                            text1: '🔍 Searching the network…',
-                            text2: "We'll notify you when a match is found.",
-                        });
-                        // [FIX CRITICAL-2] Store the ID so onRouletteMatchReceived can cancel it.
-                        _rouletteTimeoutId = setTimeout(() => {
-                            _rouletteTimeoutId = null;
-                            if (get().isRouletteSearching) {
-                                set({ isRouletteSearching: false });
-                                Toast.show({
-                                    type:  'info',
-                                    text1: 'No match found',
-                                    text2: 'Try again in a moment.',
-                                });
-                            }
-                        }, 30_000);
-                    } else {
-                        set({ isRouletteSearching: false });
-                    }
-                } catch (error) {
-                    set({ isRouletteSearching: false });
-                    Toast.show({
-                        type:  'error',
-                        text1: 'Roulette Failed',
-                        text2: 'Could not connect. Please try again.',
-                    });
-                    if (__DEV__) console.error('[Store] Roulette error:', error);
-                }
-            },
-
-            /**
-             * Called by your socket listener when server pushes a delayed roulette match.
-             * [FIX CRITICAL-2] Clears the 30s auto-cancel timeout to prevent the stale
-             * "No match found" Toast from firing after the match has already arrived.
-             */
-            onRouletteMatchReceived: (match) => {
-                // Cancel the queued auto-cancel — we have our match
-                if (_rouletteTimeoutId) {
-                    clearTimeout(_rouletteTimeoutId);
-                    _rouletteTimeoutId = null;
-                }
-                set({ rouletteMatch: match, isRouletteSearching: false });
-                Toast.show({
-                    type:  'success',
-                    text1: '⚡ Vibe Match Found!',
-                    text2: `Joining ${match?.roomName || 'a live room'}…`,
-                });
-            },
+            // [ARCH FIX] findStreamRouletteMatch / onRouletteMatchReceived / rouletteMatch
+            // removed from here — confirmed dead/orphaned:
+            //   • VoiceCallModal & VideoCallModal (CallModals.js) read ONLY
+            //     `currentCallId` to display an active call — never `rouletteMatch`.
+            //   • chat.gateway.ts implements roulette matching purely over the
+            //     socket ('client.find-roulette-match' → 'server.roulette-match-found');
+            //     no REST /live/roulette endpoint was found server-side.
+            //   • chatSlice.js's `findStreamRouletteMatch` + `matchFound` already
+            //     implement the correct, connected flow (writes to `currentCallId`,
+            //     which the UI actually reads). That is now the sole implementation.
+            // isRouletteSearching / rouletteStatusMessage remain here as they were
+            // already shared, single-source-of-truth fields written by chatSlice.js.
 
             /**
              * Join a community with optimistic UI and rollback on failure.
@@ -806,6 +834,66 @@ export const useAppStore = create(
                     set({ radarResults: { users: [], groups: [], searchContext: null } });
                 } finally {
                     set({ isRadarLoading: false });
+                }
+            },
+
+            // ==========================================
+            // 🔥 KLIQ MATCH (NEW)
+            // ==========================================
+            matchModalOpen: false,
+            setMatchModalOpen: (isOpen) => set({ matchModalOpen: isOpen }),
+            
+            matchResults:   { users: [] },
+            isMatchLoading: false,
+
+            fetchMatchData: async (lat, lon, radiusKm = 10) => {
+                set({ isMatchLoading: true });
+                try {
+                    let latitude  = lat;
+                    let longitude = lon;
+
+                    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+                        if (__DEV__) console.log('🔥 [Match] Fetching device location...');
+
+                        const Location = await import('expo-location');
+
+                        const { status } = await Location.requestForegroundPermissionsAsync();
+                        if (status !== 'granted') {
+                            if (__DEV__) console.warn('[Match] Location permission denied');
+                            set({
+                                matchResults:  { users: [] },
+                                isMatchLoading: false,
+                            });
+                            return;
+                        }
+
+                        const location = await Location.getCurrentPositionAsync({
+                            accuracy: Location.Accuracy.Balanced,
+                        });
+                        latitude  = location.coords.latitude;
+                        longitude = location.coords.longitude;
+                    }
+
+                    const lat4 = parseFloat(latitude.toFixed(4));
+                    const lon4 = parseFloat(longitude.toFixed(4));
+
+                    if (__DEV__) {
+                        console.log(`🔥 [Match] Fetching @ (${lat4}, ${lon4}) radius=${radiusKm}km`);
+                    }
+
+                    // ⭐️ Added mode=match to filter only Match-enabled users
+                    const data = await fetchAPI(`/geo/radar?lat=${lat4}&lon=${lon4}&radius=${radiusKm}&mode=match`);
+
+                    set({
+                        matchResults: {
+                            users: Array.isArray(data?.users) ? data.users : [],
+                        },
+                    });
+                } catch (e) {
+                    if (__DEV__) console.warn('[Match] Fetch failed:', e?.message || e);
+                    set({ matchResults: { users: [] } });
+                } finally {
+                    set({ isMatchLoading: false });
                 }
             },
             

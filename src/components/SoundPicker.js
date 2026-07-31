@@ -1,12 +1,12 @@
 // client/src/components/SoundPicker.js
-// 🎵 KliqTap SoundPicker — בורר מוזיקה עם preview (expo-av) 🎵
+// 🎵 KliqTap SoundPicker — בורר מוזיקה עם preview (expo-audio) 🎵
 //
 // שימוש: מציגים אותו כ-bottom sheet מתוך מסך המצלמה.
 //   <SoundPicker visible={x} onClose={...} onSelect={(sound) => ...} />
 //
 // ⚖️ חוקי: רק מוזיקה מורשית — שירי TayTop (owned) או royalty-free עם sub-license ל-UGC.
 //          אסור שירים מסחריים, בשום אורך.
-// 📌 expo-av כבר מותקן אצלך (SDK 52). כשתשדרג ל-SDK 55 — עוברים ל-expo-audio.
+// 📌 עבר ל-expo-audio (היה expo-av) — createAudioPlayer() כי הסאונד נבחר דינמית, לא player קבוע.
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { trackEvent } from '../utils/analytics'; // 👈 הייבוא החדש שלנו
 import localSounds from './sounds.json';
@@ -49,8 +49,8 @@ export const SoundPicker = ({ visible, onClose, onSelect }) => {
   const stopPreview = useCallback(async () => {
     try {
       if (soundRef.current) {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
+        soundRef.current.pause();
+        soundRef.current.release();
         soundRef.current = null;
       }
     } catch (_) {}
@@ -73,11 +73,10 @@ export const SoundPicker = ({ visible, onClose, onSelect }) => {
     await stopPreview();
     setLoadingId(sound.id);
     try {
-      await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
-      const { sound: snd } = await Audio.Sound.createAsync(
-        { uri: sound.file_url },
-        { shouldPlay: true, isLooping: true }
-      );
+      await setAudioModeAsync({ playsInSilentMode: true });
+      const snd = createAudioPlayer({ uri: sound.file_url });
+      snd.loop = true;
+      snd.play();
       soundRef.current = snd;
       setPlayingId(sound.id);
     } catch (e) {

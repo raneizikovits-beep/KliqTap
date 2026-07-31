@@ -1,19 +1,20 @@
 // client/src/components/modals/PeekModals.js
-// ⭐️ FULL VERSION: Instagram-Style Stories (Grouped, Swiping, Auto-Advance) + Profile Peek + VIBE PICKER + KEYBOARD & UI FIX ⭐️
+// ⭐️ KliqTap V55.0: Instagram-Style Stories (Grouped, Swiping, Auto-Advance) + Profile Peek + VIBE PICKER + KEYBOARD & UI FIX ⭐️
 // 🛠️ V5 ENTERPRISE UPGRADE: 
 // - Removed Fake/Demo data (Points, Streak, Picsum placeholders).
 // - Added Auto-Pause when typing a reply or viewing Vibes (UX Critical).
 // - Added URL Encoding for Avatars & Safe Linking for external URLs.
 // - Fixed Web blocking alerts -> Replaced with Async Toasts.
+// - Migrated from expo-av to expo-video with StoryVideo helper component.
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, memo } from 'react';
 import { 
     View, Text, Image, Modal, TouchableOpacity, ActivityIndicator,
     TextInput, Alert, Share, StyleSheet, Dimensions,
     Platform, Linking, Animated, KeyboardAvoidingView, Keyboard
 } from 'react-native';
 import { Ionicons, FontAwesome5 } from '@expo/vector-icons';
-import { Video } from 'expo-av'; 
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
 import Toast from 'react-native-toast-message'; 
 import { brand } from '../../constants/data';
 import { useAppStore } from '../../store/useAppStore'; 
@@ -160,8 +161,53 @@ export function ProfilePeekModal({ profile, onClose }) {
 }
 
 /**
+ * ── 🆕 StoryVideo Helper Component ──────────────────────────────────────────────
+ * מנהל את הווידאו של הסטורי באופן בטוח, כולל התקדמות והשהיה בזמן הקלדה.
+ */
+const StoryVideo = memo(({ uri, isPaused, animProgress, handleNext, style }) => {
+    const player = useVideoPlayer(uri, (p) => {
+        p.loop = false;
+        p.play();
+    });
+
+    useEffect(() => {
+        if (isPaused) {
+            player.pause();
+        } else {
+            player.play();
+        }
+    }, [isPaused, player]);
+
+    useEffect(() => {
+        let interval;
+        if (!isPaused) {
+            interval = setInterval(() => {
+                if (player.duration > 0) {
+                    animProgress.setValue(player.currentTime / player.duration);
+                    if (player.currentTime >= player.duration - 0.1) {
+                        handleNext();
+                    }
+                }
+            }, 100);
+        }
+        return () => clearInterval(interval);
+    }, [isPaused, player, animProgress, handleNext]);
+
+    return (
+        <VideoView
+            style={style}
+            player={player}
+            allowsFullscreen={false}
+            allowsPictureInPicture={false}
+            contentFit="contain"
+        />
+    );
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
  * 2. STORY MODAL (PULSE VIEWER) 
- * ⭐️ V5: Added Pause-on-Type, Removed Fake Images, Web Fallbacks ⭐️
+ * ⭐️ V55: Added Pause-on-Type, Removed Fake Images, Web Fallbacks, Migrated to expo-video ⭐️
  */
 export function StoryModal({ item, onClose }) {
     const { user, pulses, deletePulse } = useAppStore();
@@ -210,7 +256,7 @@ export function StoryModal({ item, onClose }) {
         const imageSrc = currentPulse.imageUrl || currentPulse.image || currentPulse.img || '';
         const isVideo = imageSrc.toLowerCase().match(/\.(mp4|mov|webm)$/i);
         
-        if (isVideo) return; // Video manages its own progress updates
+        if (isVideo) return; // Video manages its own progress updates via StoryVideo now
         
         if (isPaused) {
             animProgress.stopAnimation();
@@ -377,19 +423,12 @@ export function StoryModal({ item, onClose }) {
 
                 {imageSrc ? (
                     isVideo ? (
-                        <Video
-                            source={{ uri: imageSrc }}
+                        <StoryVideo
+                            uri={imageSrc}
+                            isPaused={isPaused}
+                            animProgress={animProgress}
+                            handleNext={handleNext}
                             style={[StyleSheet.absoluteFillObject, { width, height }]}
-                            resizeMode="contain"
-                            shouldPlay={!isPaused} // UX FIX: Video pauses when typing
-                            isLooping={false} 
-                            onPlaybackStatusUpdate={(status) => {
-                                if (status.didJustFinish) {
-                                    if (!isPaused) handleNext();
-                                } else if (status.durationMillis && status.positionMillis) {
-                                    if (!isPaused) animProgress.setValue(status.positionMillis / status.durationMillis);
-                                }
-                            }}
                         />
                     ) : (
                         <Image source={{ uri: imageSrc }} style={[StyleSheet.absoluteFillObject, { width, height }]} resizeMode="contain" />

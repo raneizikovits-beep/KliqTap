@@ -19,7 +19,6 @@ import {
   TouchableOpacity,
   Image,
   StyleSheet,
-  Dimensions,
   Animated,
   Easing,
   StatusBar,
@@ -35,6 +34,7 @@ import { useAppStore } from '../store/useAppStore';
 import { fetchAPI } from '../store/api';
 import * as Data from '../constants/data';
 import { trackEvent } from '../utils/analytics'; 
+import { useScrollToTop } from '../hooks/useScrollToTop';
 
 
 // ─── Optional deps ──────────────────────────────────────────────────────────────
@@ -62,7 +62,6 @@ try {
 // ═══════════════════════════════════════════════════════════════════════════════
 //  CONSTANTS
 // ═══════════════════════════════════════════════════════════════════════════════
-const { width: W } = Dimensions.get('window');
 const IS_IOS = Platform.OS === 'ios';
 
 const MOCK_LEADERBOARD = [
@@ -486,6 +485,7 @@ export default function ArenaScreen({ setSecondSheet }) {
 
   // ⭐️ התיקון העיקרי לבעיית העיצוב הבהיר! ⭐️
   const isDark = userSettings?.darkMode === true; 
+  const { scrollProps, fab } = useScrollToTop({ isDark });
 
   const theme = {
     bg: isDark ? '#050505' : '#F9FAFB',
@@ -543,7 +543,14 @@ export default function ArenaScreen({ setSecondSheet }) {
       try {
         setLbLoading(true);
         const data = await fetchAPI('/users/leaderboard?limit=10');
-        if (Array.isArray(data) && data.length > 0) {
+        // [FIX] Was `data.length > 0` — meant a genuinely empty leaderboard
+        // (a new/small community with nobody on the points system yet) left
+        // MOCK_LEADERBOARD's fabricated names/scores (@lechon_queen, etc.)
+        // displayed permanently, looking like real competing users. Any
+        // valid array response — including empty — now replaces the mock
+        // data. The existing render logic already guards each podium slot
+        // with `leaderboard[0] &&` etc., so an empty array renders cleanly.
+        if (Array.isArray(data)) {
           setLeaderboard(data.map((u, i) => ({
             rank: i + 1,
             username: u.username ? `@${u.username}` : `@user${i + 1}`,
@@ -644,6 +651,7 @@ export default function ArenaScreen({ setSecondSheet }) {
       </Animated.View>
 
       <ScrollView
+      {...scrollProps}
       showsVerticalScrollIndicator={false}
       contentContainerStyle={{ paddingTop: IS_IOS ? 40 : 30, paddingBottom: 100 }} // <--- שינינו מ-60 ל-20
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#FF4500" />}
@@ -663,14 +671,17 @@ export default function ArenaScreen({ setSecondSheet }) {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ paddingHorizontal: 18, gap: 12, paddingBottom: 6 }}
               >
-                {leaderboard.slice(3).map((entry, i) => (
-                <LeaderboardRow
-                key={entry.username || `lb-${i}`} // התיקון: מוסיפים index כגיבוי
-                entry={entry}
-                isMe={entry.username === `@${user?.username}`}
-                delay={i * 80}
-                theme={theme}
-                isDark={isDark}
+                {/* [FIX] This was rendering leaderboard.slice(3) as <LeaderboardRow>
+                    — a copy-paste bug that duplicated part of the leaderboard here
+                    instead of the actual challenge picker. MiniChallengeCard was
+                    already fully built for this (countdown, isSelected styling,
+                    onPress to switch challenges) but was never rendered anywhere. */}
+                {allChallenges.map((challenge, i) => (
+                <MiniChallengeCard
+                key={challenge.id || `challenge-${i}`}
+                challenge={challenge}
+                isSelected={i === selectedChallengeIdx}
+                onPress={() => { haptic('light'); setSelectedChallengeIdx(i); }}
                 />
                 ))}
               </ScrollView>
@@ -820,6 +831,7 @@ export default function ArenaScreen({ setSecondSheet }) {
           </Text>
         </View>
       </ScrollView>
+      {fab}
     </View>
   );
 }

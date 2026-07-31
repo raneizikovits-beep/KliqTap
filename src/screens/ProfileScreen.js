@@ -15,7 +15,13 @@ import { styles as globalStyles } from '../constants/styles';
 import { useAppStore } from '../store/useAppStore';
 import PostCard from '../components/PostCard';
 import { PostCommentsModal } from '../components/modals/PostCommentsModal';
-import { trackEvent } from '../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { PostLikesModal } from '../components/modals/PostLikesModal';
+import PointsHistorySheet from '../components/modals/PointsHistorySheet';
+import { getTxVisual } from '../constants/rewardsConfig';
+import { trackEvent } from '../utils/analytics';
+import * as DocumentPicker from 'expo-document-picker'; // ← for archive import
+import api from '../store/api'; // ← adjust path if needed
+import { useScrollToTop } from '../hooks/useScrollToTop';
 
 // ─────────────────────────────────────────────
 // Constants
@@ -270,13 +276,23 @@ const Avatar = ({ uri, name, isMe, isLoading, isDark, onPress }) => {
 
 /**
  * The stats row: Karma / Streak / Badges.
+ * When onPointsPress is provided (own profile only), the Karma box opens
+ * the full points ledger — this is the "mini stats screen" showing exactly
+ * what was earned/spent, from whom, and why.
  */
-const StatsRow = ({ points, streak, badgeCount, textColor, subTextColor, cardBg, borderColor }) => (
+const StatsRow = ({ points, streak, badgeCount, textColor, subTextColor, cardBg, borderColor, onPointsPress }) => (
   <View style={[styles.statsContainer, { backgroundColor: cardBg, borderColor }]}>
-    <View style={styles.statBox}>
+    <TouchableOpacity
+      style={styles.statBox}
+      activeOpacity={onPointsPress ? 0.6 : 1}
+      onPress={onPointsPress}
+      disabled={!onPointsPress}
+    >
       <Text style={[styles.statValue, { color: textColor }]}>{points}</Text>
-      <Text style={[styles.statLabel, { color: subTextColor }]}>Karma</Text>
-    </View>
+      <Text style={[styles.statLabel, { color: subTextColor }]}>
+        Karma{onPointsPress ? ' ›' : ''}
+      </Text>
+    </TouchableOpacity>
     <View style={[styles.statBox, styles.statBoxBorder, { borderColor }]}>
       <Text style={[styles.statValue, { color: textColor }]}>{streak}🔥</Text>
       <Text style={[styles.statLabel, { color: subTextColor }]}>Streak</Text>
@@ -449,11 +465,12 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
     toggleFollow,
     profilePeekUser,
     deletePost,
+    pointsHistory,
+    fetchPointsHistory,
   } = useAppStore();
 
   const isDark = userSettings?.darkMode === true;
-
-  // ─── Identity resolution ───────────────────
+  const { scrollProps, fab } = useScrollToTop({ isDark });
   const targetId = useMemo(
     () => String(sheet?.userId || route?.params?.userId || viewingUserId || loggedInUser?.id || ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -473,6 +490,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
   const [refreshing, setRefreshing] = useState(false);
   const [loadingImage, setLoadingImage] = useState(null); // 'avatar' | 'cover1' | null
   const [commentPostId, setCommentPostId] = useState(null);
+  const [likesPostId, setLikesPostId] = useState(null);
   const [viewImage, setViewImage] = useState(null);
   const [editingField, setEditingField] = useState(null); // which About field is being edited inline
   const [savingField, setSavingField] = useState(false);
@@ -480,13 +498,24 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
   const [interestsDraft, setInterestsDraft] = useState('');
   const [isReporting, setIsReporting] = useState(false);
   const [followModalType, setFollowModalType] = useState(null);
+  const [showPointsHistory, setShowPointsHistory] = useState(false);
   const [deletedPostIds, setDeletedPostIds] = useState(new Set()); // ⭐️ רשימה שחורה לפוסטים שמחקנו הרגע
+  const [importModalVisible, setImportModalVisible] = useState(false);
+  const [importingContent, setImportingContent]     = useState(false);
   // ─── Abort-safe ref (prevents setState on unmounted component) ─────────
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  // הפונקציה שמושכת את הנתונים רק ברגע שלוחצים על הנקודות ונכנסים למסך
+  const handleOpenPointsHistory = useCallback(async () => {
+    if (fetchPointsHistory) {
+      await fetchPointsHistory(); // 1. קודם מחכה שהרשימה תרד מהשרת
+    }
+    setShowPointsHistory(true); // 2. רק כשהיא מוכנה, פותח את המודאל שמציג אותה
+  }, [fetchPointsHistory]);
 
   // ─── Follow status (derived) ───────────────
   const isCurrentlyFollowing = useMemo(() => {
@@ -537,14 +566,21 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      if (isMe && refreshAllData) await refreshAllData();
+      // מנקה קאש כדי ש-resolveUser יטען נתונים טריים מהשרת
+      useAppStore.setState(s => {
+        const next = { ...s.userCache };
+        delete next[targetId];
+        return { userCache: next };
+      });
+
+      if (isMe && refreshAllData) refreshAllData(); // fire-and-forget בכוונה
       await loadProfileData(true);
     } catch (e) {
       console.error('[Profile] Refresh failed:', e);
     } finally {
       if (mountedRef.current) setRefreshing(false);
     }
-  }, [isMe, refreshAllData, loadProfileData]);
+  }, [isMe, refreshAllData, loadProfileData, targetId]);
 
   // ─── Pulse creator ────────────────────────
   const handleOpenPulseCreator = useCallback(() => {
@@ -570,9 +606,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
     try {
       // MediaTypeOptions is deprecated in Expo SDK 50+. Use the new array
       // syntax with a fallback so the code runs on all SDK versions.
-      const mediaTypesOption = ImagePicker.MediaTypeOptions
-        ? { mediaTypes: ImagePicker.MediaTypeOptions.Images }
-        : { mediaTypes: ['images'] };
+      const mediaTypesOption = { mediaTypes: ['images'] };
 
       const result = await ImagePicker.launchImageLibraryAsync({
         ...mediaTypesOption,
@@ -683,6 +717,113 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
     }
   }, [targetId]);
 
+  // ─── Content Import ───────────────────────
+
+  const handleImportGallery = useCallback(async () => {
+    if (Platform.OS !== 'web') {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Please allow access to your photo library in Settings.');
+        return;
+      }
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      allowsMultipleSelection: true,
+      selectionLimit: 30,
+      quality: 0.85,
+    });
+
+    if (result.canceled || result.assets.length === 0) return;
+
+    setImportModalVisible(false);
+    setImportingContent(true);
+    trackEvent('profile_import_gallery', { userId: loggedInUser?.id, count: result.assets.length });
+
+    // Fire-and-forget — uploads each asset as a post in the background
+    (async () => {
+      let successCount = 0;
+      for (const asset of result.assets) {
+        try {
+          const formData = new FormData();
+          formData.append('file', {
+            uri: asset.uri,
+            type: asset.mimeType || 'image/jpeg',
+            name: asset.fileName || `import_${Date.now()}.jpg`,
+          });
+          formData.append('text', '');
+          await api.post('/posts', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+          successCount++;
+        } catch (e) {
+          console.warn('[Import] Asset upload failed:', e?.message);
+        }
+      }
+      if (mountedRef.current) {
+        setImportingContent(false);
+        refreshAllData?.();
+        Alert.alert(
+          '✅ Done!',
+          `${successCount} item${successCount !== 1 ? 's' : ''} imported to your profile.`,
+        );
+      }
+    })();
+  }, [loggedInUser?.id, refreshAllData]);
+
+  const handleImportArchive = useCallback(async (platform) => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ['application/zip', 'application/json', '*/*'],
+      copyToCacheDirectory: true,
+    });
+
+    if (result.canceled || !result.assets?.[0]) return;
+
+    const file = result.assets[0];
+    if (file.size && file.size > 2 * 1024 * 1024 * 1024) {
+      Alert.alert(
+        'File too large',
+        'Please download a smaller date-range archive from the platform settings and try again.',
+      );
+      return;
+    }
+
+    setImportModalVisible(false);
+    setImportingContent(true);
+    trackEvent('profile_import_archive', { userId: loggedInUser?.id, platform, size: file.size });
+
+    try {
+      const formData = new FormData();
+      formData.append('archive', {
+        uri: file.uri,
+        type: file.mimeType || 'application/zip',
+        name: file.name || `${platform}_archive.zip`,
+      });
+      formData.append('platform', platform);
+
+      const response = await api.post('/import/archive', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 120_000,
+      });
+
+      const { imported = 0, skipped = 0 } = response?.data || {};
+      if (mountedRef.current) {
+        refreshAllData?.();
+        Alert.alert(
+          '✅ Import Complete',
+          `${imported} post${imported !== 1 ? 's' : ''} imported from ${platform}.` +
+          (skipped ? ` (${skipped} skipped)` : ''),
+        );
+      }
+    } catch (e) {
+      console.warn('[Import] Archive failed:', e?.message);
+      if (mountedRef.current) {
+        Alert.alert('Import Failed', 'Could not process the archive. Please try again.');
+      }
+    } finally {
+      if (mountedRef.current) setImportingContent(false);
+    }
+  }, [loggedInUser?.id, refreshAllData]);
+
   // ─── Inline About-field editing ───────────
   // Each field saves directly to the store; the displayed user updates
   // optimistically so the change appears instantly with no modal/extra screen.
@@ -742,11 +883,15 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
       : [];
     const fromUser = Array.isArray(displayUser?.posts) ? displayUser.posts : [];
 
-    // ⭐️ FIX: ממזגים תמיד את היסטוריית השרת המלאה (fromUser) עם הפיד המעודכן (fromFeed).
+    // ⭐️ FIX: fromUser קודם (היסטוריה), fromFeed דורס תמיד (לייקים/תגובות עדכניים מ-Zustand)
     const merged = new Map();
-    [...fromUser, ...fromFeed].forEach((p) => {
+    fromUser.forEach((p) => {
       const k = postKey(p);
-      if (k && !merged.has(k)) merged.set(k, p);
+      if (k) merged.set(k, p);
+    });
+    fromFeed.forEach((p) => {
+      const k = postKey(p);
+      if (k) merged.set(k, p);
     });
 
     // ⭐️ מסננים החוצה פוסטים שנמחקו הרגע (כדי שלא יחזרו לעולם עד הריפרש הבא מהשרת)
@@ -1000,7 +1145,33 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
         subTextColor={theme.subTextColor}
         cardBg={theme.cardBg}
         borderColor={theme.borderColor}
+        onPointsPress={isMe ? handleOpenPointsHistory : undefined}
       />
+
+      {isMe && (
+        <View style={{ marginTop: 16 }}>
+          <Text style={[styles.sectionTitle, { color: theme.textColor, fontSize: 16, marginBottom: 8 }]}>Points Activity</Text>
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={handleOpenPointsHistory}
+            style={[styles.glassCard, { backgroundColor: theme.cardBg, borderColor: theme.borderColor, padding: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 15 }}>
+              <View style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: 'rgba(0,229,255,0.15)', alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="wallet-outline" size={24} color="#00E5FF" />
+              </View>
+              <View>
+                <Text style={{ color: theme.textColor, fontSize: 24, fontWeight: '900' }}>{displayPoints.toLocaleString()}</Text>
+                <Text style={{ color: theme.subTextColor, fontSize: 13, marginTop: 2 }}>Total Lifetime Karma</Text>
+              </View>
+            </View>
+            <View style={{ alignItems: 'center' }}>
+              <Text style={{ color: Data.brand.blue, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>View details</Text>
+              <Ionicons name="chevron-forward" size={18} color={theme.subTextColor} />
+            </View>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <Text style={[styles.sectionTitle, { color: theme.textColor, marginTop: 10 }]}>Connections</Text>
       <View style={[styles.glassCard, { backgroundColor: theme.cardBg, borderColor: theme.borderColor, flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 15 }]}>
@@ -1056,6 +1227,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
               // Navigate to the post's author, not always EditProfile
               onOpenProfile={() => setSecondSheet({ source: 'Profile', userId: author?.id })}
               onOpenComments={() => setCommentPostId(String(post.id || post._id))}
+              onOpenLikes={() => setLikesPostId(String(post.id || post._id))}
               onDelete={isMe ? () => {
                 const pId = String(post.id || post._id);
 
@@ -1183,6 +1355,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
   return (
     <View style={{ flex: 1, backgroundColor: isDark ? '#000' : '#fff' }}>
       <ScrollView
+        {...scrollProps}
         contentContainerStyle={{ paddingBottom: 100 }}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Data.brand.blue} />
@@ -1239,6 +1412,20 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
                 >
                   <Ionicons name="create-outline" size={15} color={isDark ? '#fff' : '#333'} />
                   <Text style={[styles.luxuryEditBtnText, { color: isDark ? '#fff' : '#333' }]}>Edit Details</Text>
+                </TouchableOpacity>
+
+                {/* ⭐️ Import Content */}
+                <TouchableOpacity
+                  style={[styles.luxuryEditBtn, {
+                    backgroundColor: isDark ? '#1C1C1E' : '#fff',
+                    borderColor: isDark ? '#333' : '#E0E0E0',
+                    flexDirection: 'row', alignItems: 'center', gap: 6,
+                  }]}
+                  onPress={() => setImportModalVisible(true)}
+                  accessibilityLabel="Import content from other apps"
+                >
+                  <Ionicons name="download-outline" size={15} color={isDark ? '#fff' : '#333'} />
+                  <Text style={[styles.luxuryEditBtnText, { color: isDark ? '#fff' : '#333' }]}>Import</Text>
                 </TouchableOpacity>
               </>
             ) : (
@@ -1338,8 +1525,101 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
         onClose={() => setCommentPostId(null)}
         isDark={isDark}
       />
+      
+      <PostLikesModal
+        postId={likesPostId}
+        visible={!!likesPostId}
+        onClose={() => setLikesPostId(null)}
+        isDark={isDark}
+      />
 
       <ImageViewerModal uri={viewImage} onClose={() => setViewImage(null)} />
+
+      {isMe && (
+        <PointsHistorySheet
+          visible={showPointsHistory}
+          onClose={() => setShowPointsHistory(false)}
+          onOpenProfile={(id) => setSecondSheet({ source: 'Profile', userId: id })}
+        />
+      )}
+
+      {/* ⭐️ Import Content — bottom sheet (isMe only) */}
+      {isMe && (
+        <Modal
+          visible={importModalVisible}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setImportModalVisible(false)}
+        >
+          <TouchableOpacity
+            style={styles.importModalOverlay}
+            activeOpacity={1}
+            onPress={() => setImportModalVisible(false)}
+          >
+            <View style={[styles.importModalSheet, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
+              <View style={[styles.importModalHandle, { backgroundColor: isDark ? '#555' : '#ddd' }]} />
+
+              <Text style={[styles.importModalTitle, { color: isDark ? '#fff' : '#111' }]}>
+                Import Content
+              </Text>
+              <Text style={[styles.importModalSub, { color: isDark ? '#888' : '#777' }]}>
+                Bring your posts from other apps. They'll appear on your profile.
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.importOptionRow, { borderColor: isDark ? '#333' : '#eee' }]}
+                onPress={handleImportGallery}
+              >
+                <Text style={styles.importOptionEmoji}>🖼️</Text>
+                <View style={styles.importOptionText}>
+                  <Text style={[styles.importOptionLabel, { color: isDark ? '#fff' : '#222' }]}>From Gallery</Text>
+                  <Text style={[styles.importOptionSub, { color: isDark ? '#888' : '#888' }]}>Photos & videos from your phone</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={isDark ? '#555' : '#ccc'} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.importOptionRow, { borderColor: isDark ? '#333' : '#eee' }]}
+                onPress={() => handleImportArchive('facebook')}
+              >
+                <Text style={styles.importOptionEmoji}>📘</Text>
+                <View style={styles.importOptionText}>
+                  <Text style={[styles.importOptionLabel, { color: isDark ? '#fff' : '#222' }]}>From Facebook</Text>
+                  <Text style={[styles.importOptionSub, { color: isDark ? '#888' : '#888' }]}>Upload your Facebook data archive (.zip)</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={isDark ? '#555' : '#ccc'} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.importOptionRow, { borderColor: isDark ? '#333' : '#eee' }]}
+                onPress={() => handleImportArchive('tiktok')}
+              >
+                <Text style={styles.importOptionEmoji}>🎵</Text>
+                <View style={styles.importOptionText}>
+                  <Text style={[styles.importOptionLabel, { color: isDark ? '#fff' : '#222' }]}>From TikTok</Text>
+                  <Text style={[styles.importOptionSub, { color: isDark ? '#888' : '#888' }]}>Upload your TikTok data package (.zip)</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={isDark ? '#555' : '#ccc'} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.importModalCancelBtn}
+                onPress={() => setImportModalVisible(false)}
+              >
+                <Text style={{ color: isDark ? '#888' : '#999', fontWeight: '600' }}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+      )}
+
+      {/* Loading overlay — shown while import is in progress */}
+      {importingContent && (
+        <View style={styles.importLoadingOverlay}>
+          <ActivityIndicator size="large" color="#fff" />
+          <Text style={styles.importLoadingText}>Importing your content…</Text>
+        </View>
+      )}
 
       {/* ⭐️ מודאל רשימת העוקבים/נעקבים ⭐️ */}
       <Modal visible={!!followModalType} transparent animationType="slide" onRequestClose={() => setFollowModalType(null)}>
@@ -1376,6 +1656,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
         </TouchableOpacity>
       </Modal>
 
+      {fab}
     </View>
   );
 }
@@ -1574,6 +1855,41 @@ const styles = StyleSheet.create({
   emptyStateSub: { textAlign: 'center', marginBottom: 25, marginTop: 5 },
   createBtnSmall: { marginTop: 10, padding: 10 },
   createBtnText: { color: Data.brand.blue, fontWeight: 'bold' },
+
+  // ── Import Content Modal ───────────────────
+  importModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  importModalSheet: {
+    borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    padding: 24, paddingBottom: Platform.OS === 'ios' ? 44 : 28,
+  },
+  importModalHandle: {
+    width: 40, height: 4, borderRadius: 2,
+    alignSelf: 'center', marginBottom: 20,
+  },
+  importModalTitle: { fontSize: 20, fontWeight: '800', marginBottom: 4 },
+  importModalSub:   { fontSize: 14, marginBottom: 20 },
+  importOptionRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 14,
+    paddingVertical: 16, borderBottomWidth: 1,
+  },
+  importOptionEmoji: { fontSize: 26, width: 34, textAlign: 'center' },
+  importOptionText:  { flex: 1 },
+  importOptionLabel: { fontSize: 16, fontWeight: '700' },
+  importOptionSub:   { fontSize: 13, marginTop: 2 },
+  importModalCancelBtn: {
+    marginTop: 20, alignItems: 'center', paddingVertical: 12,
+  },
+  importLoadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'center', alignItems: 'center', gap: 16,
+    zIndex: 9999,
+  },
+  importLoadingText: { color: '#fff', fontSize: 16, fontWeight: '600' },
 
   // ── Image Viewer Modal ─────────────────────
   imageViewerContainer: {

@@ -1,4 +1,4 @@
-// DuetCompose.js — Production v4.0
+// DuetCompose.js — Production v4.1
 // ✅ v3.0 base preserved (numeric layout heights, clean sync engine, layout modes)
 // 🆕 v4.0 #1 — Audio FX: Echo / Reverb / Concert Hall / Harmony / Pitch on the take
 // 🆕 v4.0 #2 — Co-Singer: invite a friend to a real-time WebRTC duet
@@ -7,29 +7,54 @@
 // 🐛 Fixes  — mode="video" recording, stable WebView source, square bottom corners,
 //             translucent record button, full-bleed camera
 //
+// [V4.1 — "Trends Publish" Audit Pass]:
+//   [BUG]   This was the one sibling file STILL using `Dimensions.get('window')`
+//           captured once at module load — the exact recurring bug already
+//           fixed in PollVote.js and LiveRoom.js in earlier audit passes
+//           (rotation/resize never updates SCREEN_HEIGHT, so PANEL_H, the
+//           layout-mode heights, and the container's minHeight all go stale
+//           on rotation). Fixed with useWindowDimensions(). Because PANEL_H
+//           and LAYOUT_MODES derive from SCREEN_HEIGHT, they've moved from
+//           module-level constants to a useMemo inside the component;
+//           styles.container/.loadingScreen no longer bake in a static
+//           minHeight — it's merged in inline at each render call site,
+//           matching the pattern already used in PollVote.js/LiveRoom.js.
+//   [BUG]   startRecording's catch block only logged to console — if
+//           recordAsync() or processRecording() threw (e.g. camera busy,
+//           FX processing failure), the user was left staring at a frozen
+//           recording screen with zero feedback. Added a user-facing Alert,
+//           matching the pattern already used for record failures elsewhere
+//           in this file's sibling components (LiveRoom's startStream).
+//   [BUG]   reapplyFX (used by both the FX preset chips and the intensity
+//           stops on the results screen) had NO try/catch at all — a
+//           processRecording() failure here would throw as an unhandled
+//           promise rejection. Also had no race-guard: tapping two FX chips
+//           quickly fires two overlapping processRecording() calls, and
+//           whichever resolves LAST wins — not whichever was tapped last.
+//           Fixed with try/catch + a request-id ref so a stale response
+//           can never clobber a newer one.
+//
 // PROPS (all optional except onClose):
 //   sheet        → { trend }
 //   onClose      → close the sheet
 //   supabase     → your Supabase client (required for live Co-Singer)
 //   currentUser  → { id, name } (optional)
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, SafeAreaView, ScrollView, TextInput,
-  Animated, ActivityIndicator, Dimensions, Easing, Platform, Alert,
+  Animated, ActivityIndicator, useWindowDimensions, Easing, Platform, Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
 import { WebView } from 'react-native-webview';
-import { Video } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
 
 import { useAudioFX } from './useAudioFX';
 import { useCoSinger } from './useCoSinger';
 import * as api from '../../store/api';   // 👈 your existing API wrapper (auth + FormData)
 import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
 
-
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 // 🔧 v4.0 — stable source object (module-level) so FX/layout re-renders never reload it
@@ -47,14 +72,17 @@ const formatTime = (secs) => {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 };
 
-const PANEL_H = SCREEN_HEIGHT * 0.87 - 160;
-
-const LAYOUT_MODES = [
+// [FIX] PANEL_H / LAYOUT_MODES used to be module-level constants derived from
+// a one-time Dimensions.get('window') snapshot. They're now computed inside
+// the component (see buildLayoutModes + useMemo below) from the reactive
+// useWindowDimensions() height, so rotation/resize actually updates them.
+const buildLayoutModes = (panelH) => [
   // 🔧 v4.0.9 — camera (YOU) is now the dominant half, like a real duet app.
-  { key: 'split',   sourceH: Math.floor(PANEL_H * 0.40), label: '40/60',    icon: 'git-compare-outline' },
-  { key: 'compact', sourceH: Math.floor(PANEL_H * 0.24), label: 'Focus Me', icon: 'person-outline'      },
-  { key: 'study',   sourceH: Math.floor(PANEL_H * 0.62), label: 'Study',    icon: 'eye-outline'         },
+  { key: 'split',   sourceH: Math.floor(panelH * 0.40), label: '40/60',    icon: 'git-compare-outline' },
+  { key: 'compact', sourceH: Math.floor(panelH * 0.24), label: 'Focus Me', icon: 'person-outline'      },
+  { key: 'study',   sourceH: Math.floor(panelH * 0.62), label: 'Study',    icon: 'eye-outline'         },
 ];
+
 
 const INTENSITY_STOPS = [
   { label: 'LOW', value: 0.35 },
@@ -146,8 +174,36 @@ const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   </View>
 );
 
+// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
+// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
+const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+
+  if (Platform.OS === 'web') {
+    return (
+      <video
+        src={uri}
+        style={{ width: '100%', height: '100%', objectFit: 'cover', position: 'absolute', top: 0, left: 0 }}
+        autoPlay
+        loop
+        playsInline
+      />
+    );
+  }
+
+  return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 // ─── Component ────────────────────────────────────────────────────────────────
 export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) => {
+  // [FIX] Reactive — re-renders on rotation/resize, unlike Dimensions.get('window')
+  // captured once at module load. See header changelog [V4.1].
+  const { height: SCREEN_HEIGHT } = useWindowDimensions();
+
   const [hasPermission, setHasPermission] = useState(null);
   const [hasAudio,      setHasAudio]      = useState(null);
   const [isRecording,   setIsRecording]   = useState(false);
@@ -174,6 +230,7 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const timerRef    = useRef(null);
   const syncPeakRef = useRef(0);
   const rawDuetRef  = useRef(null); // raw recording before FX (so we can re-apply)
+  const fxRequestIdRef = useRef(0); // 🆕 v4.1 — race-guard for reapplyFX, see below
 
   const pulseAnim   = useRef(new Animated.Value(1)).current;
   const scoreAnim   = useRef(new Animated.Value(1)).current;
@@ -181,6 +238,12 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const headerAnim  = useRef(new Animated.Value(0)).current;
   const layoutAnim  = useRef(new Animated.Value(1)).current;
   const syncBarAnim = useRef(new Animated.Value(0)).current;
+
+  // [FIX] PANEL_H/LAYOUT_MODES now derive from the reactive SCREEN_HEIGHT
+  // above instead of a one-time module-level snapshot. useMemo keeps this
+  // from rebuilding the array on every render — only when height changes.
+  const PANEL_H = SCREEN_HEIGHT * 0.87 - 160;
+  const LAYOUT_MODES = useMemo(() => buildLayoutModes(PANEL_H), [PANEL_H]);
 
   const trend     = sheet?.trend || '#DuetChallenge';
   const layout    = LAYOUT_MODES[layoutIdx];
@@ -263,7 +326,12 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
         const fxUri = await processRecording(data.uri, selectedFX, fxIntensity); // bake FX
         setRecordedDuet(fxUri);
       }
-    } catch (e) { console.error('[DuetCompose] record error:', e); }
+    } catch (e) {
+      console.error('[DuetCompose] record error:', e);
+      // [FIX] Was silent — user was left on a frozen recording screen with no
+      // feedback at all if recordAsync()/processRecording() threw.
+      Alert.alert('Recording Failed', 'Could not record your duet. Please try again.');
+    }
     setIsRecording(false);
   };
 
@@ -281,11 +349,21 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   };
 
   // 🆕 re-apply a different FX on the results screen, from the raw take
+  // [FIX] Was missing try/catch entirely (an unhandled rejection on failure)
+  // and had no race-guard — tapping two FX chips quickly fired two
+  // overlapping processRecording() calls, and whichever happened to resolve
+  // LAST won, not whichever was tapped last. requestId fixes both: a stale
+  // response is simply dropped.
   const reapplyFX = async (key, intensity = fxIntensity) => {
     setSelectedFX(key);
     if (!rawDuetRef.current) return;
-    const fxUri = await processRecording(rawDuetRef.current, key, intensity);
-    setRecordedDuet(fxUri);
+    const requestId = ++fxRequestIdRef.current;
+    try {
+      const fxUri = await processRecording(rawDuetRef.current, key, intensity);
+      if (fxRequestIdRef.current === requestId) setRecordedDuet(fxUri);
+    } catch (e) {
+      console.error('[DuetCompose] reapplyFX error:', e);
+    }
   };
 
   const cycleLayout = () => {
@@ -335,13 +413,13 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
 
   // ── Permission states ──────────────────────────────────────────────────────
   if (hasPermission === null || hasAudio === null) return (
-    <View style={styles.loadingScreen}>
+    <View style={[styles.loadingScreen, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <ActivityIndicator size="large" color="#FF006E" />
       <Text style={styles.loadingText}>Setting up duet studio...</Text>
     </View>
   );
   if (!hasPermission || !hasAudio) return (
-    <View style={styles.loadingScreen}>
+    <View style={[styles.loadingScreen, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <Ionicons name="mic-off-outline" size={48} color="#444" />
       <Text style={styles.permText}>Camera & microphone required</Text>
     </View>
@@ -351,7 +429,7 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   if (recordedDuet) {
     const rating = getRating(syncPeak);
     return (
-      <View style={styles.container}>
+      <View style={[styles.container, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
         <SafeAreaView style={{ flex: 1 }}>
           <Animated.View style={[styles.header, { opacity: headerAnim }]}>
             <TouchableOpacity onPress={handleRetake} style={styles.iconBtn}>
@@ -362,7 +440,7 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
           </Animated.View>
 
           <View style={styles.previewVideoWrap}>
-            <Video source={{ uri: recordedDuet }} style={StyleSheet.absoluteFill} resizeMode="cover" shouldPlay isLooping />
+            <PreviewVideo uri={recordedDuet} /> {/* 👈 שימוש ב-PreviewVideo החדש */}
             <View style={[styles.syncOverlay, { borderColor: `${rating.color}44` }]}>
               <Text style={styles.syncOverlayLabel}>PEAK SYNC</Text>
               <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{syncPeak}%</Text>
@@ -434,7 +512,7 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
 
   // ── Recording Screen ───────────────────────────────────────────────────────
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <SafeAreaView style={{ flex: 1 }}>
         {/* Header */}
         <Animated.View style={[styles.header, { opacity: headerAnim }]}>
@@ -633,8 +711,8 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   // 🔧 v4.0 — flex height + square bottom corners (full-bleed friendly)
-  container: { flex: 1, minHeight: SCREEN_HEIGHT * 0.7, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' },
-  loadingScreen: { flex: 1, minHeight: SCREEN_HEIGHT * 0.7, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 },
+  container: { flex: 1, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' }, // minHeight applied via inline merge at the render call site — see useWindowDimensions above.
+  loadingScreen: { flex: 1, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 }, // minHeight applied via inline merge at the render call site.
   loadingText: { color: '#FF006E', fontSize: 13, fontWeight: '600', letterSpacing: 0.8 },
   permText: { color: '#444', fontSize: 15, marginTop: 12, textAlign: 'center' },
 

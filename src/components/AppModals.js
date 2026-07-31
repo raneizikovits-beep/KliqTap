@@ -6,9 +6,14 @@
 //                  setting changes were never persisted and the user got zero feedback.
 //                  Now surfaces a dev warning + user-facing Toast instead of silently
 //                  discarding the save. Real backend wiring still needed (see TODO).
-//   [FIX MEDIUM]   handleSettingsNav: ...navData spread reordered to come BEFORE the
-//                  computed `source` fallback, so an explicit-but-undefined navData.source
-//                  can never silently override the fallback ('EditProfile'/'SettingsGeneric').
+//   [ARCH FIX v11.6]  handleSettingsNav simplified to its one live branch
+//                  (openVibeCheck). The 'Support', 'fifth', and 'SettingsGeneric'
+//                  fallback branches — including the spread-order fix noted
+//                  below in a previous pass — were confirmed 100% unreachable
+//                  (SettingsScreen.js V6.0 never calls onNavigate for them)
+//                  and removed at the root, along with getSettingsItems()
+//                  in sheetConfig.js and its unreachable consumer in
+//                  SheetModals.js's SecondSheet.
 //   [FIX MEDIUM]   renderSecondSheetContent's useMemo was missing `setGroupModalTab` from
 //                  its dependency array despite using it inside (passed to RadarModal) —
 //                  classic exhaustive-deps violation, risked a stale closure.
@@ -17,7 +22,7 @@
 //   [UPDATED] Passed `sheet={thirdSheet}` and `sheet={secondSheet}` to SupportScreen 
 //             so MentalSpace knows which focus tool to open (Breathe/Sounds/Affirmation).
 
-// [FIX] __DEV__ polyfill — Metro injects this; Webpack/web builds may not.
+// [FIX] __DEV__ polyfill — Metro injects t
 if (typeof __DEV__ === 'undefined') {
     Object.defineProperty(
         typeof globalThis !== 'undefined' ? globalThis : global,
@@ -26,10 +31,10 @@ if (typeof __DEV__ === 'undefined') {
     );
 }
 
-import React, { memo, useCallback, useMemo, useRef, useEffect } from "react";
+import React, { memo, useCallback, useMemo, useRef, useEffect, useState } from "react";
 import { Modal, View, TouchableOpacity, Image, StyleSheet, SafeAreaView, Dimensions } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
-import Toast from 'react-native-toast-message'; // [FIX CRITICAL] needed for GroupSettingsModal stub fix
+import Toast from 'react-native-toast-message'; 
 import { styles as globalStyles } from '../constants/styles';
 
 // --- Imports from /modals directory ---
@@ -37,6 +42,7 @@ import AiModal from './modals/AiModal';
 import ChatModal from './modals/ChatModal';
 import { PostCreateModal } from './modals/PostCreateModal';
 import { GroupCreateModal } from './modals/GroupCreateModal';
+import { BarangayCreateModal } from './modals/BarangayCreateModal';
 import { PulseCreateModal } from './modals/PulseCreateModal';
 import { PostCommentsModal } from './modals/PostCommentsModal';
 import { ProfilePeekModal } from './modals/PeekModals';
@@ -46,6 +52,7 @@ import { GroupSettingsModal } from './modals/GroupSettingsModal';
 import { LeaderboardModal } from './modals/LeaderboardModal';
 import { RadarModal } from './modals/RadarModal';
 import LocationPicker from './modals/LocationPicker';
+import KliqSparksModal from './modals/KliqSparksModal'; // ⚡️ Kliq Sparks Modal Import ⚡️
 
 // --- Screen Imports ---
 import SearchScreen from '../screens/SearchScreen';
@@ -69,7 +76,7 @@ const AppModals = memo(function AppModals({
   groupName, setGroupName, groupDesc, setGroupDesc, groupCategory, setGroupCategory,
   groupPrivacy, setGroupPrivacy, groupLocation, setGroupLocation,
   secondSheet, setSecondSheet, thirdSheet, setThirdSheet, fourthSheet, setFourthSheet, fifthSheet, setFifthSheet,
-  handleDeepLinkAction, getSettingsItems, getSearchItems, getIconGrid,
+  handleDeepLinkAction, getSearchItems, getIconGrid,
   setCurrentCallId, setVoiceModalOpen, setVideoModalOpen, setIsVibeCheckOpen, setFullScreenImage,
   handleAccountDeletionRequest, handleImagePickForGenericUpload,
   profilePeek, setProfilePeek, groupUpdateOpen, setGroupUpdateOpen, groupModalTab, setGroupModalTab,
@@ -81,6 +88,8 @@ const AppModals = memo(function AppModals({
   incomingCall,
   onAcceptIncomingCall,
   onDeclineIncomingCall,
+  matchModalOpen,       // ⚡️ Kliq Sparks Prop ⚡️
+  setMatchModalOpen,    // ⚡️ Kliq Sparks Prop ⚡️
 }) {
 
   const callTimeoutRef = useRef(null);
@@ -94,6 +103,9 @@ const AppModals = memo(function AppModals({
           }
       };
   }, []);
+
+  // Local state for the special Barangay creation modal
+  const [barangayCreateOpen, setBarangayCreateOpen] = useState(false);
 
   // Helper to schedule a deferred modal open, replacing any pending timer
   const scheduleModalOpen = useCallback((setterFn, delay = 350) => {
@@ -124,7 +136,22 @@ const AppModals = memo(function AppModals({
   const handleFourthSheetTransition = useCallback((data) => { setFourthSheet(data); setSecondSheet(null); }, [setFourthSheet, setSecondSheet]);
   const handleFifthSheetTransition = useCallback((data) => { setFifthSheet(data); setSecondSheet(null); }, [setFifthSheet, setSecondSheet]);
 
-  // ⭐️ [FIX-F] Voice/Video call open helpers — no race condition
+  // Intercept source='CreateGroup' — open the right modal and clear the sheet.
+  useEffect(() => {
+    if (secondSheet?.source === 'CreateGroup') {
+      if (secondSheet.defaultCategory === 'BARANGAY') {
+        setBarangayCreateOpen(true);
+      } else {
+        if (secondSheet.defaultCategory && setGroupCategory) {
+          setGroupCategory(secondSheet.defaultCategory);
+        }
+        setGroupCreateOpen(true);
+      }
+      setSecondSheet(null);
+    }
+  }, [secondSheet?.source]);
+
+  // ⭐️ Voice/Video call open helpers — no race condition
   const handleOpenVoiceCall = useCallback((roomId) => {
       setSecondSheet(null);
       setCurrentCallId(roomId);
@@ -164,29 +191,7 @@ const AppModals = memo(function AppModals({
       const handleSettingsNav = (navData) => {
           if (navData.actionType === 'openVibeCheck') {
               handleOpenVibeCheck();
-              return;
           }
-          if (navData.source === 'Support' || navData.title === 'Help Center') {
-              setThirdSheet({ source: 'Support' });
-              return;
-          }
-          if (navData.next && navData.next.includes('fifth')) {
-              setFifthSheet({ source: 'DataExport', title: navData.title });
-              return;
-          }
-          // [FIX MEDIUM] Spread reordered: ...navData now comes FIRST, with `source`
-          // applied AFTER. Previously, if navData ever contained an explicit
-          // `source: undefined` key (e.g. from an upstream ternary default), the
-          // spread would silently overwrite the computed fallback ('EditProfile' /
-          // 'SettingsGeneric') with undefined — verified via JS object-literal
-          // semantics: a later same-key property wins even when its value is
-          // undefined, as long as the key itself is present. This order makes the
-          // fallback unconditionally win, with identical output for every case
-          // where navData has no `source` key at all (the common case).
-          setThirdSheet({
-              ...navData,
-              source: navData.source || (navData.title === 'Edit Profile' ? 'EditProfile' : 'SettingsGeneric'),
-          });
       };
 
       if (['Search', 'Settings', 'Support', 'Leaderboard', 'Radar', 'LocationPicker', 'Profile', 'LiveRoom', 'MentalSpace'].includes(source)) {
@@ -205,7 +210,6 @@ const AppModals = memo(function AppModals({
                       
                       {source === 'Support' && <SupportSheet setSecondSheet={setSecondSheet} setThirdSheet={setThirdSheet} />}
                       
-                      {/* ⭐️ Added sheet={secondSheet} here to pass Focus Mode data if opened directly */}
                       {source === 'MentalSpace' && <SupportScreen sheet={secondSheet} setSecondSheet={setSecondSheet} setThirdSheet={setThirdSheet} />}
                       
                       {source === 'Leaderboard' && <LeaderboardModal setSecondSheet={setSecondSheet} />}
@@ -250,7 +254,6 @@ const AppModals = memo(function AppModals({
               onFourth={handleFourthSheetTransition}
               onFifth={handleFifthSheetTransition}
               onDeepLink={handleDeepLinkAction}
-              getSettingsItems={getSettingsItems}
               getSearchItems={getSearchItems}
               getIconGrid={getIconGrid}
               openVoiceCall={handleOpenVoiceCall}
@@ -266,14 +269,9 @@ const AppModals = memo(function AppModals({
               setSecondSheet={setSecondSheet}
            />
       );
-  // [FIX MEDIUM] setGroupModalTab added — it's used inside the RadarModal render
-  // (setGroupModalTab={setGroupModalTab}, further up in this same memo) but was
-  // missing from this dependency array. A classic exhaustive-deps violation: if
-  // setGroupModalTab's reference ever changes upstream without secondSheet also
-  // changing, this memo would keep handing RadarModal a stale closure.
   }, [
       secondSheet, handleCloseSecondSheet, handleThirdSheetTransition, handleFourthSheetTransition,
-      handleFifthSheetTransition, handleDeepLinkAction, getSettingsItems, getSearchItems, getIconGrid,
+      handleFifthSheetTransition, handleDeepLinkAction, getSearchItems, getIconGrid,
       handleOpenVoiceCall, handleOpenVideoCall, handleOpenVibeCheck, setFullScreenImage,
       handleAccountDeletionRequest, handleImagePickForGenericUpload, setThirdSheet, setFourthSheet,
       setFifthSheet, setProfilePeek, setSecondSheet, setGroupModalTab,
@@ -319,6 +317,12 @@ const AppModals = memo(function AppModals({
         onLocationChange={setGroupLocation}
       />
 
+      {/* 🇵🇭 Special Barangay founding experience */}
+      <BarangayCreateModal
+        visible={barangayCreateOpen}
+        onClose={() => setBarangayCreateOpen(false)}
+      />
+
       {renderSecondSheetContent}
 
       {/* ⭐️ EXCLUDED ALL OUR CUSTOM SCREENS FROM THE DEFAULT THIRDSHEET RENDERER */}
@@ -343,7 +347,6 @@ const AppModals = memo(function AppModals({
       {thirdSheet && thirdSheet.source === 'MentalSpace' && (
           <Modal visible={true} animationType="slide" transparent={true} onRequestClose={() => setThirdSheet(null)}>
               <View style={localStyles.cleanModalWrapper}>
-                  {/* ⭐️ Added sheet={thirdSheet} here to pass Focus Mode data! ⭐️ */}
                   <SupportScreen sheet={thirdSheet} setSecondSheet={() => setThirdSheet(null)} setThirdSheet={setFourthSheet} />
               </View>
           </Modal>
@@ -376,17 +379,6 @@ const AppModals = memo(function AppModals({
         group={groupUpdateOpen ? groupUpdateOpen.group : null}
         onClose={() => setGroupUpdateOpen(null)}
         onSave={(id, updates) => {
-            // [FIX CRITICAL] This was `console.log('Update group', id, updates)` —
-            // a pure demo stub. Tapping Save in GroupSettingsModal did NOTHING:
-            // no API call, no persistence, and zero feedback to the end user, who
-            // would reasonably assume their changes were saved.
-            // TODO: wire to the real backend mutation once it exists, e.g.:
-            //   await useAppStore.getState().updateGroupSettings(id, updates);
-            // This file doesn't import useAppStore directly today, and the actual
-            // store action name/shape wasn't available to verify in this audit —
-            // inventing a call to a non-existent action would be worse (a runtime
-            // crash) than the status quo. For now this surfaces the gap loudly
-            // instead of hiding it.
             if (__DEV__) {
                 console.warn(
                     `[AppModals] GroupSettingsModal.onSave called for group ${id} but no ` +
@@ -455,6 +447,12 @@ const AppModals = memo(function AppModals({
                </SafeAreaView>
            </View>
       </Modal>
+
+      {/* ⚡️ KLIQ SPARKS MODAL RENDER ⚡️ */}
+      <KliqSparksModal 
+          isVisible={matchModalOpen} 
+          onClose={() => setMatchModalOpen && setMatchModalOpen(false)} 
+      />
     </>
   );
 });

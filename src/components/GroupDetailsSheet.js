@@ -18,7 +18,7 @@ import React, { useState, useEffect, useCallback, memo, useMemo, useRef } from '
 import { 
     View, Text, TouchableOpacity, ActivityIndicator, TextInput, 
     Alert, Image, StyleSheet, ImageBackground, Platform, FlatList,
-    KeyboardAvoidingView
+    ScrollView, KeyboardAvoidingView
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker'; 
 import { Ionicons } from '@expo/vector-icons'; 
@@ -94,6 +94,18 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         return (groupOwnerId === currentUserId) || (group.members?.some(m => String(m.userId) === currentUserId && m.isAdmin));
     }, [groupOwnerId, currentUserId, group]);
 
+    // Barangay detection — drives all UI variations below.
+    const isBarangay = group?.category === 'BARANGAY';
+
+    // Tab labels differ for barangay: bulletin board feel instead of generic group.
+    const TABS        = isBarangay
+        ? ['feed', 'notices', 'kapwa', 'chat', 'members']
+        : ['feed', 'events',  'chat',  'members'];
+
+    const TAB_LABELS = isBarangay
+        ? { feed: 'BULLETIN', notices: 'NOTICES', kapwa: 'KAPWA', chat: 'CHAT', members: 'RESIDENTS' }
+        : { feed: 'FEED',     events:  'EVENTS',  chat:  'CHAT',  members: 'MEMBERS' };
+
     useEffect(() => {
         if (groupId) fetchGroupFeed(groupId);
     }, [groupId, fetchGroupFeed]);
@@ -114,7 +126,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         if (permissionResult.granted === false) return;
         
         const result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ImagePicker.MediaTypeOptions.Images,
+            mediaTypes: ['images'],
             allowsEditing: true, aspect: [16, 9], quality: 0.6,
         });
 
@@ -263,6 +275,14 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
     const listHeader = useMemo(() => {
         return (
             <View>
+                {/* 🇵🇭 Philippine flag stripe — barangay only */}
+                {isBarangay && (
+                    <View style={{ flexDirection: 'row', height: 5 }}>
+                        <View style={{ flex: 1, backgroundColor: '#0038A8' }} />
+                        <View style={{ flex: 1, backgroundColor: '#CE1126' }} />
+                        <View style={{ flex: 1, backgroundColor: '#FCD116' }} />
+                    </View>
+                )}
                 <ImageBackground source={{ uri: groupImg }} style={localStyles.heroHeader}>
                     <LinearGradient colors={['rgba(0,0,0,0.1)', 'rgba(0,0,0,0.8)']} style={localStyles.heroGradient}>
                         <View style={localStyles.topBar}>
@@ -303,7 +323,14 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                         </View>
 
                         <View style={localStyles.heroContent}>
-                            <View style={localStyles.badge}><Text style={localStyles.badgeText}>{group?.category || 'Community'}</Text></View>
+                            <View style={[
+                                localStyles.badge,
+                                isBarangay && { backgroundColor: '#0038A8', borderColor: '#FCD116', borderWidth: 1.5 }
+                            ]}>
+                                <Text style={localStyles.badgeText}>
+                                    {isBarangay ? '🏘️  BARANGAY' : (group?.category || 'Community')}
+                                </Text>
+                            </View>
                             <Text style={localStyles.heroTitle}>{groupName}</Text>
                             <Text style={localStyles.heroDesc}>{group?.description || 'A place for amazing vibes and connections.'}</Text>
                             
@@ -324,22 +351,49 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                                     );
                                 })}
                                 </View>
-                                <Text style={localStyles.membersCount}>{group?.membersCount || group?.memberCount || 1} Members</Text>
-                                <TouchableOpacity style={[localStyles.joinBtn, isMember && localStyles.joinedBtn]} onPress={handleMembership}>
-                                    <Text style={[localStyles.joinBtnText, isMember && localStyles.joinedBtnText]}>{isMember ? 'Joined' : 'Join'}</Text>
+                                <Text style={localStyles.membersCount}>
+                                    {group?.membersCount || group?.memberCount || 1}{' '}
+                                    {isBarangay ? 'Residents' : 'Members'}
+                                </Text>
+                                <TouchableOpacity
+                                    style={[
+                                        localStyles.joinBtn,
+                                        isMember && localStyles.joinedBtn,
+                                        isBarangay && isMember && { borderColor: '#0038A8' },
+                                    ]}
+                                    onPress={handleMembership}
+                                >
+                                    <Text style={[
+                                        localStyles.joinBtnText,
+                                        isMember && localStyles.joinedBtnText,
+                                        isBarangay && isMember && { color: '#0038A8' },
+                                    ]}>
+                                        {isMember
+                                            ? (isBarangay ? '✓ Resident' : 'Joined')
+                                            : (isBarangay ? 'Become Resident' : 'Join')
+                                        }
+                                    </Text>
                                 </TouchableOpacity>
                             </View>
                         </View>
                     </LinearGradient>
                 </ImageBackground>
 
-                <View style={[localStyles.tabContainer, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#eee' }]}>
-                    {['feed', 'events', 'chat', 'members'].map(tab => (
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={[localStyles.tabContainer, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#eee' }]}
+                    contentContainerStyle={{ flexGrow: 1 }}
+                    keyboardShouldPersistTaps="handled"
+                >
+                    {TABS.map(tab => (
                         <TouchableOpacity key={tab} style={[localStyles.tab, currentTab === tab && localStyles.activeTab]} onPress={() => setCurrentTab(tab)}>
-                            <Text style={[localStyles.tabText, { color: isDark ? '#aaa' : '#888' }, currentTab === tab && localStyles.activeTabText]}>{tab.toUpperCase()}</Text>
+                            <Text style={[localStyles.tabText, { color: isDark ? '#aaa' : '#888' }, currentTab === tab && localStyles.activeTabText]}>
+                                {TAB_LABELS[tab]}
+                            </Text>
                         </TouchableOpacity>
                     ))}
-                </View>
+                </ScrollView>
 
                 {currentTab === 'members' && (
                     <View style={localStyles.membersHeaderBox}>
@@ -366,7 +420,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 )}
             </View>
         );
-    }, [groupImg, groupName, isMember, isAdmin, currentTab, groupOwnerId, currentUserId, isDark, group, handleDeleteGroupWrapper, handleUpdateImage, onClose, handleMembership]);
+    }, [groupImg, groupName, isMember, isAdmin, isBarangay, TABS, TAB_LABELS, currentTab, groupOwnerId, currentUserId, isDark, group, handleDeleteGroupWrapper, handleUpdateImage, onClose, handleMembership]);
 
     const renderListItem = useCallback(({ item, index }) => {
         if (currentTab === 'feed') return <PostCard post={item} user={user} onOpenProfile={handleOpenProfilePeek} onOpenComments={() => setThirdSheet && setThirdSheet({ source: "Comments", post: item })} isDark={isDark} />; 
@@ -376,7 +430,9 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             const memberId = String(memberUser._id || memberUser.id || memberUser.userId || `temp-${index}`);
             const memberName = memberUser.name || memberUser.username || 'User';
             const memberAvatar = memberUser.avatarUrl || memberUser.profilePic || memberUser.profileImage || memberUser.picture || memberUser.photoUrl || memberUser.imageUrl || memberUser.avatar || memberUser.image || `https://ui-avatars.com/api/?name=${memberName}&background=random`;
-            const memberRole = item.isAdmin ? 'Admin' : 'Member';
+            const memberRole = item.isAdmin
+                ? (isBarangay ? '👑 Captain' : 'Admin')
+                : (isBarangay ? 'Resident'  : 'Member');
             const isMe = memberId === currentUserId;
 
             return (
@@ -428,6 +484,79 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 </TouchableOpacity>
             </View>
         );
+
+        // ── Barangay-only tabs ────────────────────────────────────────────────
+        if (currentTab === 'notices') return (
+            <View style={localStyles.staticTabContainer}>
+                <View style={localStyles.noticesHeader}>
+                    <Text style={localStyles.noticesIcon}>📋</Text>
+                    <View>
+                        <Text style={[localStyles.noticesTitle, { color: isDark ? '#fff' : '#0D1B2E' }]}>
+                            Official Notices
+                        </Text>
+                        <Text style={[localStyles.noticesSub, { color: isDark ? '#777' : '#999' }]}>
+                            Announcements from the Captain
+                        </Text>
+                    </View>
+                </View>
+                {isAdmin && (
+                    <TouchableOpacity
+                        style={localStyles.noticesPostBtn}
+                        onPress={() => {}}
+                    >
+                        <Ionicons name="megaphone-outline" size={18} color="#fff" />
+                        <Text style={localStyles.noticesPostBtnText}>Post Announcement</Text>
+                    </TouchableOpacity>
+                )}
+                <View style={localStyles.noticesEmpty}>
+                    <Text style={{ fontSize: 36 }}>🔔</Text>
+                    <Text style={[localStyles.emptyTitle, { color: isDark ? '#555' : '#bbb', marginTop: 8 }]}>
+                        No notices yet
+                    </Text>
+                    <Text style={[localStyles.emptyDesc, { color: isDark ? '#444' : '#ccc' }]}>
+                        {isAdmin ? 'Post your first official announcement.' : 'The Captain hasn\'t posted yet.'}
+                    </Text>
+                </View>
+            </View>
+        );
+
+        if (currentTab === 'kapwa') return (
+            <View style={localStyles.staticTabContainer}>
+                <View style={localStyles.noticesHeader}>
+                    <Text style={localStyles.noticesIcon}>🤝</Text>
+                    <View>
+                        <Text style={[localStyles.noticesTitle, { color: isDark ? '#fff' : '#0D1B2E' }]}>
+                            Kapwa — Help Each Other
+                        </Text>
+                        <Text style={[localStyles.noticesSub, { color: isDark ? '#777' : '#999' }]}>
+                            Neighbors helping neighbors
+                        </Text>
+                    </View>
+                </View>
+                {isMember && (
+                    <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
+                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#0038A8' }]}>
+                            <Ionicons name="hand-left-outline" size={16} color="#fff" />
+                            <Text style={localStyles.kapwaBtnText}>I Need Help</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#16A34A' }]}>
+                            <Ionicons name="heart-outline" size={16} color="#fff" />
+                            <Text style={localStyles.kapwaBtnText}>I Can Help</Text>
+                        </TouchableOpacity>
+                    </View>
+                )}
+                <View style={localStyles.noticesEmpty}>
+                    <Text style={{ fontSize: 36 }}>🏘️</Text>
+                    <Text style={[localStyles.emptyTitle, { color: isDark ? '#555' : '#bbb', marginTop: 8 }]}>
+                        No posts yet
+                    </Text>
+                    <Text style={[localStyles.emptyDesc, { color: isDark ? '#444' : '#ccc' }]}>
+                        {isMember ? 'Be the first to ask or offer help!' : 'Join to participate in community help.'}
+                    </Text>
+                </View>
+            </View>
+        );
+
         return null;
     }, [currentTab, user, handleOpenProfilePeek, setThirdSheet, isMember, handleOpenGroupChat, isDark, currentUserId, startDirectChat, onClose]);
 
@@ -525,7 +654,7 @@ const localStyles = StyleSheet.create({
     statsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     avatarsRow: { flexDirection: 'row', marginLeft: 20 },
     miniAvatar: { width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: '#222', position: 'relative' },
-    membersCount: { color: '#ddd', fontSize: 13, marginLeft: -15, flex: 1 },
+    membersCount: { color: '#ddd', fontSize: 13, marginLeft: 4, flex: 1 },
     joinBtn: { backgroundColor: '#fff', paddingHorizontal: 24, paddingVertical: 10, borderRadius: 25 },
     joinBtnText: { color: '#000', fontWeight: '800' },
     joinedBtn: { backgroundColor: 'rgba(255,255,255,0.2)', borderWidth: 1, borderColor: '#fff' },
@@ -585,6 +714,19 @@ const localStyles = StyleSheet.create({
     emptyTitle: { fontSize: 18, fontWeight: 'bold', marginTop: 10 },
     emptyDesc: { marginTop: 5 },
     loadingText: { marginTop: 10, textAlign: 'center' },
+
+    // ── Notices tab (barangay) ───────────────────────
+    noticesHeader:  { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
+    noticesIcon:    { fontSize: 32 },
+    noticesTitle:   { fontSize: 16, fontWeight: '800' },
+    noticesSub:     { fontSize: 12, marginTop: 2 },
+    noticesPostBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#0038A8', borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, marginBottom: 20 },
+    noticesPostBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+    noticesEmpty:   { alignItems: 'center', paddingVertical: 40 },
+
+    // ── Kapwa tab (barangay) ────────────────────────
+    kapwaBtn:       { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 12, paddingVertical: 12 },
+    kapwaBtnText:   { color: '#fff', fontWeight: '800', fontSize: 13 },
 
     memberRow: {
         flexDirection: 'row',

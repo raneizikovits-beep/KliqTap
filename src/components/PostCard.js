@@ -1,23 +1,24 @@
 // client/src/components/PostCard.js
-// ⭐️ KLIQMIND V8.8 — Fully Merged V7.0 with Persistent Likes, Native Emoji Keyboard, Share List Modal & Accessible Counters ⭐️
+// ⭐️ KliqTap V55.0 — ENTERPRISE EDITION: Bulletproof Edit Flow, Cross-Platform Media Picker & Performance Optimized ⭐️
 
 import React, { useState, useRef, memo, useCallback, useEffect } from 'react';
 import {
-  View, Text, TouchableOpacity, Image, Share,
+  View, Text, TouchableOpacity, Image, Share, FlatList,
   Alert, Modal, TextInput, Dimensions, StyleSheet, Animated,
   KeyboardAvoidingView, Platform, ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { Video, ResizeMode } from 'expo-av';
+import * as Clipboard from 'expo-clipboard';
+import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
 import { useShallow } from 'zustand/react/shallow';
 import { brand, imageFor } from '../constants/data';
 import { styles as globalStyles } from '../constants/styles';
 import { useAppStore } from '../store/useAppStore';
 import { trackEvent } from '../utils/analytics';
 
-// ⭐️ הייבוא של החלון החדש מהתיקייה שיצרת!
 import PostSharesModal from './modals/PostSharesModal';
+import GiftPointsSheet from './modals/GiftPointsSheet';
 
 // ─── Trust & Safety: Report Helper ─────────────────────────────────────────
 async function _submitSecurityReport(reportedId, reason, token) {
@@ -72,9 +73,46 @@ const isVideoUri = (uri) => {
   return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 };
 
+// ── Relative timestamp (Instagram-style) ─────────────────────────────────────
+const getRelativeTime = (dateInput) => {
+  if (!dateInput) return 'Recently';
+  const now = Date.now();
+  const diff = now - new Date(dateInput).getTime();
+  if (isNaN(diff) || diff < 0) return 'Recently';
+  if (diff < 60_000)           return 'Just now';
+  if (diff < 3_600_000)        return `${Math.floor(diff / 60_000)}m`;
+  if (diff < 86_400_000)       return `${Math.floor(diff / 3_600_000)}h`;
+  if (diff < 604_800_000)      return `${Math.floor(diff / 86_400_000)}d`;
+  return new Date(dateInput).toLocaleDateString([], { month: 'short', day: 'numeric' });
+};
+
+// ── Image limit per post ──────────────────────────────────────────────────────
+const MAX_IMAGES = 5;
+
+// ── Long post truncation ──────────────────────────────────────────────────────
+const MAX_COLLAPSED_LINES = 4;
+
+// ── 🆕 PostVideo Helper Component ──────────────────────────────────────────────
+// רכיב עזר שמשתמש ב-Hook החדש בצורה בטוחה כדי שאפשר יהיה לשים וידאו במערכים (כמו ב-Carousel)
+const PostVideo = memo(({ uri, style }) => {
+  const player = useVideoPlayer(uri, (player) => {
+    player.loop = false;
+  });
+
+  return (
+    <VideoView
+      style={style}
+      player={player}
+      allowsFullscreen
+      allowsPictureInPicture
+      contentFit="cover" // שקול ל-ResizeMode.COVER הישן
+    />
+  );
+});
+// ─────────────────────────────────────────────────────────────────────────────
+
 const PostActionIcon = memo(({ iconName, customEmoji, count, color, onPress, onLongPress, onCountPress, size = 26, style, isDark, isActive }) => (
   <View style={[localStyles.actionIcon, style]}>
-    {/* כפתור האייקון עם hitSlop */}
     <TouchableOpacity
       onPress={onPress}
       onLongPress={onLongPress}
@@ -90,7 +128,6 @@ const PostActionIcon = memo(({ iconName, customEmoji, count, color, onPress, onL
       )}
     </TouchableOpacity>
 
-    {/* כפתור המספר עם העיצוב החדש והנגיש */}
     {count > 0 && (
       <TouchableOpacity 
         onPress={onCountPress || onPress} 
@@ -123,8 +160,10 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
   const [isLiked, setIsLiked] = useState(post?.stats?.isLikedByMe || false);
   const [myVibe, setMyVibe] = useState(post?.stats?.myVibe || null);
-  const [likeCount, setLikeCount] = useState(post?.stats?.likes || 0);
+  const [likeCount,  setLikeCount]  = useState(post?.stats?.likes  || 0);
+  const [shareCount, setShareCount] = useState(post?.stats?.shares || 0);
 
+  const [showGiftSheet, setShowGiftSheet] = useState(false);
   const [showVibeMenu, setShowVibeMenu] = useState(false);
   const vibeMenuAnim = useRef(new Animated.Value(0)).current;
   const emojiInputRef = useRef(null);
@@ -135,23 +174,23 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   const [showEditModal, setShowEditModal] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   
-  // ⭐️ State חדש לשליטה בחלון משתפים!
   const [isSharesModalVisible, setSharesModalVisible] = useState(false);
 
   const [editText, setEditText] = useState('');
-  const [editImage, setEditImage] = useState(null);
+  const [editImages, setEditImages] = useState([]);
   const [isNewImagePicked, setIsNewImagePicked] = useState(false);
   const [isImageDeleted, setIsImageDeleted] = useState(false);
-  // ⭐️ FIX [IMAGE CROPPING]: dynamic aspect ratio per image.
-  // Default 4/3 is a reasonable placeholder before the image loads —
-  // avoids a jarring layout jump while keeping the feed stable.
-  // onLoad updates it to the image's actual ratio so the container
-  // always matches the photo exactly (no white bars, no cropping).
   const [imageAspectRatio, setImageAspectRatio] = useState(4 / 3);
   const [repostImageAspectRatio, setRepostImageAspectRatio] = useState(4 / 3);
+  const [mediaScrollPage, setMediaScrollPage] = useState(0);
+  const [copyFeedback, setCopyFeedback] = useState(false);
+  const [isTextExpanded, setIsTextExpanded] = useState(false);
+  const [isTextTruncatable, setIsTextTruncatable] = useState(false);
+  const likeScaleAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    setLikeCount(post?.stats?.likes || 0);
+    setLikeCount(post?.stats?.likes  || 0);
+    setShareCount(post?.stats?.shares || 0);
     setIsLiked(post?.stats?.isLikedByMe || false);
     if (post?.stats?.myVibe) {
       setMyVibe(post.stats.myVibe);
@@ -163,7 +202,10 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   const postTextContent = post?.text || post?.content || '';
   const mediaUri = post?.imageUrl || post?.image;
   const hasValidImage = !!mediaUri && mediaUri !== 'null' && typeof mediaUri === 'string' && mediaUri.trim() !== '';
-  const isVideoFile = hasValidImage && isVideoUri(mediaUri);
+
+  const mediaUris = Array.isArray(post?.mediaUrls) && post.mediaUrls.length > 0
+    ? post.mediaUrls
+    : hasValidImage ? [mediaUri] : [];
 
   const originalPost = post?.originalPost || post?.repost || post?.sharedPost;
   const originalMediaUri = originalPost?.imageUrl || originalPost?.image;
@@ -179,20 +221,84 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   const postAuthorId = rawAuthorId ? String(rawAuthorId) : null;
   const canManage = !!currentUserId && !!postAuthorId && currentUserId === postAuthorId;
 
-  const handleEditSave = useCallback(() => {
+  const handleEditSave = useCallback(async () => {
     const textChanged = editText.trim() !== postTextContent.trim();
     const imageChanged = isNewImagePicked || (isImageDeleted && hasValidImage);
 
     if (textChanged || imageChanged) {
-      editPost(String(post.id), editText.trim(), isNewImagePicked ? editImage : null, isImageDeleted);
+      // 👈 תוקן: מעבירים את כל מערך התמונות החדשות
+      const actuallyNewImages = isNewImagePicked ? (editImages.length > 0 ? editImages : null) : null;
+      await editPost(String(post.id), editText.trim(), actuallyNewImages, isImageDeleted);
     }
     setShowEditModal(false);
-  }, [editText, postTextContent, isNewImagePicked, isImageDeleted, hasValidImage, editPost, post?.id, editImage]);
+  }, [editText, postTextContent, isNewImagePicked, isImageDeleted, hasValidImage, editPost, post?.id, editImages]);
+
+  const pickImageForEdit = useCallback(async () => {
+    if (Platform.OS === 'web') {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*,video/mp4,video/quicktime';
+        input.multiple = true;
+        input.onchange = (e) => {
+            const files = Array.from(e.target.files || []);
+            if (files.length === 0) return;
+            const uris = files.map((f) => URL.createObjectURL(f));
+            setEditImages((prev) => [...prev, ...uris].slice(0, MAX_IMAGES));
+            setIsNewImagePicked(true);
+            setIsImageDeleted(false);
+        };
+        input.click();
+        return;
+    }
+
+    try {
+        const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (status !== 'granted') {
+            Alert.alert("Permission Required", "Gallery access is required to edit photos.");
+            return;
+        }
+
+        const result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images', 'videos'],
+          allowsMultipleSelection: true,
+          selectionLimit: MAX_IMAGES,
+          quality: 0.8,
+        });
+
+        if (!result.canceled && result.assets && result.assets.length > 0) {
+          const newUris = result.assets.map((a) => a.uri);
+          setEditImages((prev) => [...prev, ...newUris].slice(0, MAX_IMAGES));
+          setIsNewImagePicked(true);
+          setIsImageDeleted(false);
+        }
+    } catch (error) {
+        console.error("[PostCard] Media Picker Error:", error);
+        Alert.alert("Error", "Could not open gallery.");
+    }
+  }, []);
+
+  const removeImageInEdit = useCallback((index) => {
+    setEditImages((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      if (next.length === 0) {
+        setIsImageDeleted(true);
+        setIsNewImagePicked(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenEdit = useCallback(() => {
+    setShowMenu(false);
+    setEditText(postTextContent);
+    setEditImages(hasValidImage ? [mediaUri] : []);
+    setIsImageDeleted(false);
+    setIsNewImagePicked(false);
+    setShowEditModal(true);
+  }, [postTextContent, hasValidImage, mediaUri]);
 
   const handleOpenProfile = useCallback(() => {
-    if (postAuthorId && fetchProfilePreview) {
-      fetchProfilePreview(postAuthorId);
-    }
+    if (postAuthorId && fetchProfilePreview) fetchProfilePreview(postAuthorId);
   }, [postAuthorId, fetchProfilePreview]);
 
   const handleLongPressVibe = useCallback(() => {
@@ -217,33 +323,27 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
       await toggleLike(String(post.id), isUnlike, selectedEmoji);
     } catch (e) {
       setLikeCount(prevCount); setIsLiked(prevLiked); setMyVibe(prevVibe);
-      if (Platform.OS !== 'web') {
-        Alert.alert('Connection error', 'Could not save your reaction.');
-      }
+      if (Platform.OS !== 'web') Alert.alert('Connection error', 'Could not save your reaction.');
     }
   }, [likeCount, isLiked, myVibe, toggleLike, post?.id]);
 
   const handleSelectVibe = useCallback((vibeValue) => {
-    if (myVibe === vibeValue && isLiked) {
-      performToggleLike(true);
-    } else {
-      performToggleLike(false, vibeValue);
-    }
+    if (myVibe === vibeValue && isLiked) performToggleLike(true);
+    else performToggleLike(false, vibeValue);
     closeVibeMenu();
   }, [myVibe, isLiked, performToggleLike, closeVibeMenu]);
 
   const handleQuickPressVibe = useCallback(() => {
-    if (isLiked) {
-      performToggleLike(true);
-    } else {
-      performToggleLike(false, null);
-    }
+    Animated.sequence([
+      Animated.spring(likeScaleAnim, { toValue: 1.4, friction: 3, useNativeDriver: true }),
+      Animated.spring(likeScaleAnim, { toValue: 1,   friction: 5, useNativeDriver: true }),
+    ]).start();
+    if (isLiked) performToggleLike(true);
+    else performToggleLike(false, null);
     if (showVibeMenu) closeVibeMenu();
-  }, [isLiked, performToggleLike, showVibeMenu, closeVibeMenu]);
+  }, [isLiked, performToggleLike, showVibeMenu, closeVibeMenu, likeScaleAnim]);
 
-  const triggerNativeEmojiKeyboard = useCallback(() => {
-    emojiInputRef.current?.focus();
-  }, []);
+  const triggerNativeEmojiKeyboard = useCallback(() => emojiInputRef.current?.focus(), []);
 
   const onCustomEmojiTyped = (text) => {
     if (!text) return;
@@ -259,6 +359,22 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   const handleBookmark = useCallback(() => setIsSaved((p) => !p), []);
   const handleSharePress = useCallback(() => setShowShareMenu(true), []);
 
+  const handleCopyText = useCallback(async () => {
+    if (!postTextContent) return;
+    setShowMenu(false);
+    try {
+      if (Platform.OS === 'web') {
+        await navigator.clipboard.writeText(postTextContent);
+      } else {
+        await Clipboard.setStringAsync(postTextContent);
+      }
+      setCopyFeedback(true);
+      setTimeout(() => setCopyFeedback(false), 2000);
+    } catch (e) {
+      Alert.alert('Copy failed', 'Could not copy text to clipboard.');
+    }
+  }, [postTextContent]);
+
   const handleNativeShare = useCallback(async () => {
     setShowShareMenu(false);
     trackEvent('post_shared_externally', { postId: post?.id }); 
@@ -267,9 +383,8 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
     if (Platform.OS === 'web') {
       if (typeof navigator !== 'undefined' && navigator.share) {
-        try {
-          await navigator.share({ title: 'KliqTap', text: shareMsg, url: shareUrl });
-        } catch (e) { console.warn('Share canceled or failed', e); }
+        try { await navigator.share({ title: 'KliqTap', text: shareMsg, url: shareUrl }); } 
+        catch (e) { console.warn('Share canceled or failed', e); }
       } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         try {
           await navigator.clipboard.writeText(`${shareMsg} - ${shareUrl}`);
@@ -281,12 +396,14 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
         window.alert(`Share link: ${shareUrl}`);
       }
     } else {
-      try { await Share.share({ message: shareMsg, url: shareUrl }); } catch (error) { console.warn('Error sharing:', error); }
+      try { await Share.share({ message: shareMsg, url: shareUrl }); } 
+      catch (error) { console.warn('Error sharing:', error); }
     }
   }, [hasValidImage, mediaUri, postTextContent, authorName, post?.id]);
 
   const handleShareToPulse = useCallback(() => {
     setShowShareMenu(false);
+    setShareCount(prev => prev + 1);
     if (hasValidImage) setPulseImageUri(mediaUri);
     else if (hasOriginalImage) setPulseImageUri(originalMediaUri);
     setPulseCreateOpen(true);
@@ -294,9 +411,15 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
   const handleRepost = useCallback(async () => {
     setShowShareMenu(false);
-    trackEvent('post_reposted', { postId: post?.id, authorId: postAuthorId }); 
-    if (repostPost) await repostPost(post);
-  }, [repostPost, post, postAuthorId]); 
+    trackEvent('post_reposted', { postId: post?.id, authorId: postAuthorId });
+    if (!repostPost) return;
+    setShareCount(prev => prev + 1);
+    try {
+      await repostPost(post);
+    } catch {
+      setShareCount(prev => Math.max(0, prev - 1));
+    }
+  }, [repostPost, post, postAuthorId]);
 
   const handleDelete = useCallback(() => {
     setShowMenu(false);
@@ -305,8 +428,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
     if (Platform.OS === 'web') {
       const confirmed = typeof window !== 'undefined' && window.confirm
-        ? window.confirm('Are you sure you want to delete this post?')
-        : true;
+        ? window.confirm('Are you sure you want to delete this post?') : true;
       if (confirmed && deletePost) deletePost(postIdToDelete);
     } else {
       Alert.alert(
@@ -318,34 +440,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
       );
     }
   }, [post?.id, deletePost]);
-
-  const pickImageForEdit = useCallback(async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaType.All,
-      allowsEditing: Platform.OS !== 'web',
-      quality: 0.8,
-    });
-    if (!result.canceled && result.assets && result.assets.length > 0) {
-      setEditImage(result.assets[0].uri);
-      setIsNewImagePicked(true);
-      setIsImageDeleted(false);
-    }
-  }, []);
-
-  const removeImageInEdit = useCallback(() => {
-    setEditImage(null);
-    setIsImageDeleted(true);
-    setIsNewImagePicked(false);
-  }, []);
-
-  const handleOpenEdit = useCallback(() => {
-    setShowMenu(false);
-    setEditText(postTextContent);
-    setEditImage(hasValidImage ? mediaUri : null);
-    setIsImageDeleted(false);
-    setIsNewImagePicked(false);
-    setShowEditModal(true);
-  }, [postTextContent, hasValidImage, mediaUri]);
 
   const handleReport = useCallback((type) => {
     setShowMenu(false);
@@ -367,10 +461,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
       'Why are you reporting this?',
       [
         { text: 'Cancel', style: 'cancel' },
-        ...reasons.map(({ text, reason }) => ({
-          text,
-          onPress: () => _doReport(reason),
-        })),
+        ...reasons.map(({ text, reason }) => ({ text, onPress: () => _doReport(reason) })),
       ],
     );
   }, []);
@@ -380,11 +471,8 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
     setIsReporting(true);
     const ok = await _submitSecurityReport(postAuthorId, reason, token);
     setIsReporting(false);
-    if (ok) {
-      Alert.alert('✅ Reported', 'Thank you for keeping KliqTap safe. Our team will review this.');
-    } else {
-      Alert.alert('Error', 'Could not submit your report. Please try again.');
-    }
+    if (ok) Alert.alert('✅ Reported', 'Thank you for keeping KliqTap safe. Our team will review this.');
+    else Alert.alert('Error', 'Could not submit your report. Please try again.');
   }, [postAuthorId, token, isReporting]);
 
   if (!post) return null;
@@ -406,18 +494,28 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   const textColor = isDark ? '#ddd' : '#222';
   const subTextColor = isDark ? '#888' : '#888';
 
-  const timestampText = (post.createdAt || post.timestamp || post.time)
-    ? new Date(post.createdAt || post.timestamp || post.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : 'Recently';
+  const timestampText = getRelativeTime(post?.createdAt || post?.timestamp || post?.time);
+  const isKliqKing = !!(post?.user?.isKliqKing || post?.author?.isKliqKing);
+  const isVerifiedAdmin = !!(post?.user?.isAdmin || post?.author?.isAdmin);
+
+  const EditModalWrapper = Platform.OS === 'web' ? View : KeyboardAvoidingView;
+  const editModalProps = Platform.OS === 'web' ? { style: localStyles.flexOne } : { behavior: Platform.OS === 'ios' ? 'padding' : 'height', style: localStyles.flexOne };
 
   return (
     <View style={[localStyles.cardContainer, { backgroundColor: cardBg, borderColor }]}>
-      {/* Header */}
       <View style={localStyles.header}>
         <TouchableOpacity style={localStyles.headerLeft} activeOpacity={0.7} onPress={handleOpenProfile}>
           <Image source={{ uri: avatar }} style={[localStyles.avatar, { backgroundColor: isDark ? '#333' : '#eee' }]} />
           <View style={localStyles.userInfo}>
-            <Text style={[localStyles.username, { color: isDark ? '#fff' : '#000' }]} numberOfLines={1}>{authorName}</Text>
+            <View style={localStyles.usernameRow}>
+              <Text style={[localStyles.username, { color: isDark ? '#fff' : '#000' }]} numberOfLines={1}>{authorName}</Text>
+              {isKliqKing && (
+                <Text style={localStyles.kliqKingBadge}>👑</Text>
+              )}
+              {isVerifiedAdmin && !isKliqKing && (
+                <Ionicons name="shield-checkmark" size={14} color="#8338EC" style={{ marginLeft: 4 }} />
+              )}
+            </View>
             <Text style={[localStyles.timestamp, { color: subTextColor }]}>{timestampText}</Text>
           </View>
         </TouchableOpacity>
@@ -429,37 +527,97 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
         )}
       </View>
 
-      {/* Main Content */}
       {postTextContent ? (
-        <View style={localStyles.textContainer}>
-          <Text style={[localStyles.postText, { color: textColor }]}>{postTextContent}</Text>
-        </View>
+        <TouchableOpacity
+          activeOpacity={0.9}
+          onLongPress={handleCopyText}
+          delayLongPress={400}
+          style={localStyles.textContainer}
+          accessibilityLabel="Long press to copy text"
+        >
+          <Text
+            style={[localStyles.postText, { color: textColor }]}
+            numberOfLines={isTextExpanded ? undefined : MAX_COLLAPSED_LINES}
+            onTextLayout={(e) => {
+              if (!isTextTruncatable && e.nativeEvent.lines.length > MAX_COLLAPSED_LINES) {
+                setIsTextTruncatable(true);
+              }
+            }}
+          >
+            {postTextContent}
+          </Text>
+          {isTextTruncatable && (
+            <TouchableOpacity onPress={() => setIsTextExpanded((p) => !p)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+              <Text style={[localStyles.readMoreBtn, { color: brand.blue }]}>
+                {isTextExpanded ? 'Show less' : 'Read more...'}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </TouchableOpacity>
       ) : null}
 
-      {/* Media */}
-      {hasValidImage && (
-        <View style={[localStyles.naturalImageWrapper, { aspectRatio: imageAspectRatio }]}>
-          {isVideoFile ? (
-            Platform.OS === 'web' ? (
-              <video src={mediaUri} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
+      {mediaUris.length > 0 && (
+        mediaUris.length === 1 ? (
+          // ── Single Image / Video ──
+          <View style={[localStyles.naturalImageWrapper, { aspectRatio: imageAspectRatio }]}>
+            {isVideoUri(mediaUris[0]) ? (
+              Platform.OS === 'web' ? (
+                <video src={mediaUris[0]} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
+              ) : (
+                <PostVideo uri={mediaUris[0]} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
+              )
             ) : (
-              <Video source={{ uri: mediaUri }} style={localStyles.naturalImage} useNativeControls={true} resizeMode={ResizeMode.COVER} isLooping={false} shouldPlay={false} />
-            )
-          ) : (
-            <Image
-              source={{ uri: mediaUri }}
-              style={localStyles.naturalImage}
-              resizeMode="cover"
-              onLoad={(e) => {
-                const { width: w, height: h } = e.nativeEvent.source;
-                if (w && h && h > 0) setImageAspectRatio(w / h);
+              <Image
+                source={{ uri: mediaUris[0] }}
+                style={localStyles.naturalImage}
+                resizeMode="cover"
+                onLoad={(e) => {
+                  const { width: w, height: h } = e.nativeEvent.source;
+                  if (w && h && h > 0) setImageAspectRatio(w / h);
+                }}
+              />
+            )}
+          </View>
+        ) : (
+          // ── Carousel ──
+          <View>
+            <FlatList
+              data={mediaUris}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              keyExtractor={(_, i) => String(i)}
+              onScroll={(e) => {
+                const idx = Math.round(e.nativeEvent.contentOffset.x / width);
+                if (idx !== mediaScrollPage) setMediaScrollPage(idx);
               }}
+              scrollEventThrottle={16}
+              renderItem={({ item }) => (
+                <View style={[localStyles.carouselItem, { width }]}>
+                  {isVideoUri(item) ? (
+                    Platform.OS === 'web' ? (
+                      <video src={item} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
+                    ) : (
+                      <PostVideo uri={item} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
+                    )
+                  ) : (
+                    <Image source={{ uri: item }} style={localStyles.naturalImage} resizeMode="cover" />
+                  )}
+                </View>
+              )}
             />
-          )}
-        </View>
+            <View style={localStyles.carouselDots}>
+              {mediaUris.map((_, i) => (
+                <View key={i} style={[localStyles.carouselDot, i === mediaScrollPage && localStyles.carouselDotActive]} />
+              ))}
+            </View>
+            <View style={localStyles.carouselCounter} pointerEvents="none">
+              <Text style={localStyles.carouselCounterText}>{mediaScrollPage + 1} / {mediaUris.length}</Text>
+            </View>
+          </View>
+        )
       )}
 
-      {/* Repost Box */}
       {originalPost && (
         <View style={[localStyles.repostBox, { borderColor: isDark ? '#333' : '#ddd', backgroundColor: isDark ? '#1A1A1A' : '#FAFAFA' }]}>
           <View style={localStyles.repostHeader}>
@@ -480,7 +638,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                 Platform.OS === 'web' ? (
                   <video src={originalMediaUri} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
                 ) : (
-                  <Video source={{ uri: originalMediaUri }} style={localStyles.naturalImage} useNativeControls={true} resizeMode={ResizeMode.COVER} isLooping={false} shouldPlay={false} />
+                  <PostVideo uri={originalMediaUri} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
                 )
               ) : (
                 <Image
@@ -495,104 +653,79 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
               )}
             </View>
           )}
+
+          {originalPost && (
+            <View style={localStyles.repostStatsRow}>
+              {[
+                { icon: 'heart-outline',     val: originalPost?.stats?.likes    || 0 },
+                { icon: 'chatbubble-outline', val: originalPost?.stats?.comments || 0 },
+                { icon: 'repeat-outline',     val: originalPost?.stats?.shares   || 0 },
+              ].map(({ icon, val }) => val > 0 ? (
+                <View key={icon} style={localStyles.repostStatItem}>
+                  <Ionicons name={icon} size={13} color={isDark ? '#666' : '#aaa'} />
+                  <Text style={[localStyles.repostStatText, { color: isDark ? '#666' : '#aaa' }]}>
+                    {val > 999 ? `${(val / 1000).toFixed(1)}k` : val}
+                  </Text>
+                </View>
+              ) : null)}
+            </View>
+          )}
         </View>
       )}
 
-      {/* Action Bar */}
       <View style={localStyles.actionBar}>
         <View style={localStyles.actionRowLeft}>
           <View style={localStyles.relativeBox}>
-            
-            {showVibeMenu && (
-              <TouchableOpacity
-                style={localStyles.vibeMenuBackdrop}
-                activeOpacity={1}
-                onPress={closeVibeMenu}
-              />
-            )}
-
+            {showVibeMenu && <TouchableOpacity style={localStyles.vibeMenuBackdrop} activeOpacity={1} onPress={closeVibeMenu} />}
             {showVibeMenu && (
               <Animated.View style={[
                 localStyles.vibeMenuContainer,
                 { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#eee' },
-                {
-                  opacity: vibeMenuAnim,
-                  transform: [{ scale: vibeMenuAnim }, { translateY: vibeMenuAnim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }],
-                },
+                { opacity: vibeMenuAnim, transform: [{ scale: vibeMenuAnim }, { translateY: vibeMenuAnim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] },
               ]}>
                 <View style={localStyles.vibeGrid}>
-                  
                   {VIBES.map((vibe) => (
-                  <TouchableOpacity 
-                  key={vibe.id} 
-                  onPress={() => handleSelectVibe(vibe.icon)} 
-                  style={[localStyles.vibeOption, { backgroundColor: isDark ? '#333' : '#f8f9fa' }]}
-                  >
-                  <Text style={{ fontSize: 22 }}>{vibe.icon}</Text>
-                  </TouchableOpacity>
+                    <TouchableOpacity key={vibe.id} onPress={() => handleSelectVibe(vibe.icon)} style={[localStyles.vibeOption, { backgroundColor: isDark ? '#333' : '#f8f9fa' }]}>
+                      <Text style={{ fontSize: 22 }}>{vibe.icon}</Text>
+                    </TouchableOpacity>
                   ))}
-
-                  <TouchableOpacity 
-                  onPress={triggerNativeEmojiKeyboard} 
-                  style={[localStyles.vibeOption, { backgroundColor: '#FFD700', borderRadius: 20 }]}
-                  >
-                  <Ionicons name="add" size={24} color="#000" />
+                  <TouchableOpacity onPress={triggerNativeEmojiKeyboard} style={[localStyles.vibeOption, { backgroundColor: '#FFD700', borderRadius: 20 }]}>
+                    <Ionicons name="add" size={24} color="#000" />
                   </TouchableOpacity>
-
-                  <TextInput 
-                  ref={emojiInputRef} 
-                  style={{ position: 'absolute', left: -1000, width: 1, height: 1, opacity: 0 }} 
-                  maxLength={2} 
-                  onChangeText={onCustomEmojiTyped} 
-                  autoCorrect={false}
-                  />
-
+                  <TextInput ref={emojiInputRef} style={{ position: 'absolute', left: -1000, width: 1, height: 1, opacity: 0 }} maxLength={2} onChangeText={onCustomEmojiTyped} autoCorrect={false} />
                 </View>
               </Animated.View>
             )}
 
-            <PostActionIcon
-              iconName={mainVibeIconName} 
-              customEmoji={customTextEmoji}
-              count={likeCount} 
-              color={mainVibeColor}
-              isActive={isLiked}
-              onPress={handleQuickPressVibe} 
-              onLongPress={handleLongPressVibe}
-              onCountPress={() => onOpenLikes && onOpenLikes(String(post.id))}
-              size={isLiked && myVibe ? 28 : 26}
-              style={isLiked && myVibe && { transform: [{ scale: 1.1 }] }}
-              isDark={isDark}
-            />
+            <Animated.View style={{ transform: [{ scale: likeScaleAnim }] }}>
+              <PostActionIcon
+                iconName={mainVibeIconName} customEmoji={customTextEmoji} count={likeCount} color={mainVibeColor} isActive={isLiked}
+                onPress={handleQuickPressVibe} onLongPress={handleLongPressVibe} onCountPress={() => onOpenLikes && onOpenLikes(String(post.id))}
+                size={isLiked && myVibe ? 28 : 26} style={isLiked && myVibe && { transform: [{ scale: 1.1 }] }} isDark={isDark}
+              />
+            </Animated.View>
           </View>
 
-          <PostActionIcon
-            iconName="chatbubble-outline"
-            count={post.stats?.comments || 0}
-            onPress={() => onOpenComments && onOpenComments(String(post.id))}
-            isDark={isDark}
-          />
-
-          {/* ⭐️ כפתור השיתופים: אייקון פותח שיתוף, המספר פותח את רשימת המשתפים! */}
-          <PostActionIcon 
-            iconName="paper-plane-outline" 
-            count={post.stats?.shares || 0} 
-            onPress={handleSharePress} 
-            onCountPress={() => setSharesModalVisible(true)}
-            isDark={isDark} 
-          />
+          <PostActionIcon iconName="chatbubble-outline" count={post.stats?.comments || 0} onPress={() => onOpenComments && onOpenComments(String(post.id))} isDark={isDark} />
+          <PostActionIcon iconName="paper-plane-outline" count={shareCount} onPress={handleSharePress} onCountPress={() => setSharesModalVisible(true)} isDark={isDark} />
+          {postAuthorId && postAuthorId !== currentUserId && (
+            <PostActionIcon iconName="gift-outline" onPress={() => setShowGiftSheet(true)} isDark={isDark} />
+          )}
         </View>
         <TouchableOpacity onPress={handleBookmark} style={localStyles.bookmarkBtn} accessibilityLabel={isSaved ? 'Remove bookmark' : 'Save post'}>
           <Ionicons name={isSaved ? 'bookmark' : 'bookmark-outline'} size={24} color={isSaved ? brand.blue : (isDark ? '#ddd' : brand.ink)} />
         </TouchableOpacity>
       </View>
 
-      {/* החלון הקופץ של המשתפים מרונדר כאן בתחתית הכרטיס */}
-      {isSharesModalVisible && (
-        <PostSharesModal 
-          visible={isSharesModalVisible} 
-          onClose={() => setSharesModalVisible(false)} 
-          postId={post.id} 
+      {isSharesModalVisible && <PostSharesModal visible={isSharesModalVisible} onClose={() => setSharesModalVisible(false)} postId={post.id} />}
+
+      {showGiftSheet && (
+        <GiftPointsSheet
+          visible={showGiftSheet}
+          onClose={() => setShowGiftSheet(false)}
+          targetUser={{ id: rawAuthorId, username: authorName, avatarUrl: avatar }}
+          relatedEntity={post.id}
+          onOpenProfile={(userId) => fetchProfilePreview?.(userId)}
         />
       )}
 
@@ -601,7 +734,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
           <TouchableOpacity style={[globalStyles.overlay, { backgroundColor: isDark ? 'rgba(0,0,0,0.8)' : 'rgba(0,0,0,0.5)' }]} activeOpacity={1} onPress={() => setShowShareMenu(false)}>
             <View style={[globalStyles.cardModal, localStyles.shareModalCard, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
               <Text style={[localStyles.shareTitle, { borderColor: isDark ? '#333' : '#eee', color: isDark ? '#fff' : brand.soft }]}>Share</Text>
-
               <TouchableOpacity onPress={handleShareToPulse} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
                 <Ionicons name="flash" size={20} color="#E91E63" style={localStyles.shareOptionIcon} />
                 <View>
@@ -609,7 +741,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                   <Text style={[localStyles.shareOptionSub, { color: isDark ? '#888' : brand.soft }]}>Add this moment to your story</Text>
                 </View>
               </TouchableOpacity>
-
               <TouchableOpacity onPress={handleRepost} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
                 <Ionicons name="repeat" size={20} color={brand.blue} style={localStyles.shareOptionIcon} />
                 <View>
@@ -617,7 +748,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                   <Text style={[localStyles.shareOptionSub, { color: isDark ? '#888' : brand.soft }]}>Share this to your profile feed</Text>
                 </View>
               </TouchableOpacity>
-
               <TouchableOpacity onPress={handleNativeShare} style={[localStyles.shareOptionRow, { borderBottomWidth: 0 }]}>
                 <Ionicons name="share-social" size={20} color={isDark ? '#fff' : brand.ink} style={localStyles.shareOptionIcon} />
                 <View>
@@ -640,6 +770,12 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                     <Ionicons name="pencil" size={18} color={isDark ? '#fff' : '#000'} style={localStyles.menuOptionIcon} />
                     <Text style={{ color: isDark ? '#fff' : '#000' }}>Edit Kliq Feed</Text>
                   </TouchableOpacity>
+                  {!!postTextContent && (
+                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                      <Ionicons name="copy-outline" size={18} color={isDark ? '#aaa' : '#555'} style={localStyles.menuOptionIcon} />
+                      <Text style={{ color: isDark ? '#ddd' : '#333' }}>Copy Text</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity onPress={handleDelete} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }]}>
                     <Ionicons name="trash" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Delete Kliq Feed</Text>
@@ -647,17 +783,17 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                 </>
               ) : (
                 <>
-                  <TouchableOpacity
-                    onPress={() => handleReport('post')}
-                    style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}
-                  >
+                  {!!postTextContent && (
+                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                      <Ionicons name="copy-outline" size={18} color={isDark ? '#aaa' : '#555'} style={localStyles.menuOptionIcon} />
+                      <Text style={{ color: isDark ? '#ddd' : '#333' }}>Copy Text</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity onPress={() => handleReport('post')} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
                     <Ionicons name="alert-circle-outline" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Report Kliq Feed</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => handleReport('user')}
-                    style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }]}
-                  >
+                  <TouchableOpacity onPress={() => handleReport('user')} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }]}>
                     <Ionicons name="flag-outline" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Report User</Text>
                   </TouchableOpacity>
@@ -670,10 +806,9 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
       {showEditModal && (
         <Modal visible={true} transparent animationType="slide" onRequestClose={() => setShowEditModal(false)}>
-          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={localStyles.flexOne}>
+          <EditModalWrapper {...editModalProps}>
             <View style={[globalStyles.overlay, { backgroundColor: isDark ? 'rgba(0,0,0,0.9)' : 'rgba(0,0,0,0.5)' }]}>
-              <View style={[globalStyles.cardModal, localStyles.editModalCard, { backgroundColor: isDark ? '#121212' : '#fff' }]}>
-
+              <View style={[globalStyles.cardModal, localStyles.editModalCard, { backgroundColor: isDark ? '#121212' : '#fff', width: Platform.OS === 'web' ? Math.min(width * 0.9, 500) : '100%' }]}>
                 <ScrollView contentContainerStyle={localStyles.editScrollContent} keyboardShouldPersistTaps="handled">
                   <Text style={[globalStyles.h1, { color: isDark ? '#fff' : '#000' }]}>Edit Kliq Feed</Text>
 
@@ -690,25 +825,35 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                   />
 
                   <View style={localStyles.editImageWrapper}>
-                    {editImage ? (
-                      <View style={[localStyles.editImageContainer, { backgroundColor: isDark ? '#1C1C1E' : '#f0f0f0' }]}>
-                        {isVideoUri(editImage) ? (
-                          Platform.OS === 'web' ? (
-                            <video src={editImage} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
-                          ) : (
-                            <Video source={{ uri: editImage }} style={localStyles.fullImg} useNativeControls={true} resizeMode={ResizeMode.COVER} isLooping={false} shouldPlay={false} />
-                          )
-                        ) : (
-                          <Image source={{ uri: editImage }} style={localStyles.fullImg} resizeMode="cover" />
+                    {editImages.length > 0 && (
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={localStyles.editThumbsRow}>
+                        {editImages.map((uri, idx) => (
+                          <View key={idx} style={[localStyles.editThumbContainer, { backgroundColor: isDark ? '#1C1C1E' : '#f0f0f0' }]}>
+                            {isVideoUri(uri) ? (
+                              Platform.OS === 'web' ? (
+                                <video src={uri} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              ) : (
+                                <PostVideo uri={uri} style={localStyles.fullImg} /> // 👈 שימוש ב-PostVideo שיצרנו
+                              )
+                            ) : (
+                              <Image source={{ uri }} style={localStyles.fullImg} resizeMode="cover" />
+                            )}
+                            <TouchableOpacity onPress={() => removeImageInEdit(idx)} style={localStyles.editThumbClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                              <Ionicons name="close-circle" size={22} color="#fff" />
+                            </TouchableOpacity>
+                          </View>
+                        ))}
+                        {editImages.length < MAX_IMAGES && (
+                          <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.editThumbAdd, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }]}>
+                            <Ionicons name="add" size={28} color={brand.blue} />
+                          </TouchableOpacity>
                         )}
-                        <TouchableOpacity onPress={removeImageInEdit} style={localStyles.editImageCloseBtn}>
-                          <Ionicons name="close" size={20} color="#fff" />
-                        </TouchableOpacity>
-                      </View>
-                    ) : (
-                      <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.addPhotoBtn, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }]}>
+                      </ScrollView>
+                    )}
+                    {editImages.length === 0 && (
+                      <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.addPhotoBtn, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }]} activeOpacity={0.8}>
                         <Ionicons name="images" size={24} color={brand.blue} />
-                        <Text style={localStyles.addPhotoText}>Add Photo / Video</Text>
+                        <Text style={localStyles.addPhotoText}>Add Photos / Videos (up to {MAX_IMAGES})</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -724,8 +869,14 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                 </View>
               </View>
             </View>
-          </KeyboardAvoidingView>
+          </EditModalWrapper>
         </Modal>
+      )}
+      {copyFeedback && (
+        <View style={localStyles.copyToast} pointerEvents="none">
+          <Ionicons name="checkmark-circle" size={16} color="#fff" />
+          <Text style={localStyles.copyToastText}>Copied!</Text>
+        </View>
       )}
     </View>
   );
@@ -739,17 +890,30 @@ const localStyles = StyleSheet.create({
   cardContainer: { marginBottom: 10, borderTopWidth: 1, borderBottomWidth: 1, paddingBottom: 8 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12 },
   headerLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  avatar: { width: 36, height: 36, borderRadius: 18 },
+  avatar: { width: 40, height: 40, borderRadius: 20 },
   userInfo: { marginLeft: 10, flex: 1 },
-  username: { fontWeight: '700', fontSize: 14 },
-  timestamp: { fontSize: 11 },
+  usernameRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  username: { fontWeight: '800', fontSize: 14 },
+  kliqKingBadge: { fontSize: 13, lineHeight: 16 },
+  timestamp: { fontSize: 11, marginTop: 1 },
   menuIcon: { padding: 10, paddingRight: 0 },
-  textContainer: { paddingHorizontal: 12, paddingBottom: 10 },
+  textContainer: { paddingHorizontal: 12, paddingBottom: 6 },
   postText: { fontSize: 15, lineHeight: 22 },
+  readMoreBtn: { fontSize: 14, fontWeight: '700', marginTop: 4, paddingVertical: 2 },
   naturalImageWrapper: { width: '100%', backgroundColor: 'transparent', overflow: 'hidden', marginVertical: 4 },
   naturalImage: { width: '100%', height: '100%' },
   repostBox: { marginHorizontal: 12, marginBottom: 10, borderWidth: 1, borderRadius: 12, padding: 12 },
   repostHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  repostStatsRow: {
+    flexDirection: 'row',
+    gap: 14,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(128,128,128,0.2)',
+  },
+  repostStatItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  repostStatText: { fontSize: 12, fontWeight: '500' },
   repostAvatar: { width: 24, height: 24, borderRadius: 12, marginRight: 8 },
   repostUsername: { fontWeight: '600', fontSize: 13 },
   repostText: { fontSize: 14, lineHeight: 20 },
@@ -763,7 +927,6 @@ const localStyles = StyleSheet.create({
   vibeOption: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16 },
   bookmarkBtn: { padding: 5 },
   
-  // ⭐️ העיצובים החדשים של האייקונים והתגיות
   actionIcon: { flexDirection: 'row', alignItems: 'center', padding: 4 },
   actionText: { fontWeight: '600', fontSize: 14 },
   countBadge: {
@@ -774,7 +937,6 @@ const localStyles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  // ⭐️ סוף העיצובים החדשים
 
   shareModalCard: { position: 'absolute', bottom: 100, width: '90%', alignSelf: 'center', padding: 0 },
   shareTitle: { padding: 15, fontWeight: 'bold', textAlign: 'center', borderBottomWidth: 1 },
@@ -791,12 +953,27 @@ const localStyles = StyleSheet.create({
   editInput: { height: 100, textAlignVertical: 'top', paddingTop: 12, marginBottom: 15, fontSize: 16, borderRadius: 12 },
   editImageWrapper: { marginVertical: 10 },
   editImageContainer: { position: 'relative', width: '100%', aspectRatio: 1, borderRadius: 16, overflow: 'hidden' },
-  editImageCloseBtn: { position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 20, padding: 6 },
+  editImageCloseBtn: { position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 20, padding: 6, zIndex: 10 },
   addPhotoBtn: { width: '100%', height: 60, borderRadius: 16, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
   addPhotoText: { color: brand.blue, fontWeight: '600', fontSize: 16 },
   editFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 15, paddingBottom: 25, borderTopWidth: 1, gap: 12 },
   editCancelBtn: { flex: 1, paddingVertical: 14, borderRadius: 25, alignItems: 'center' },
   editCancelText: { fontWeight: 'bold', fontSize: 15 },
   editSaveBtn: { flex: 1, paddingVertical: 14, borderRadius: 25, alignItems: 'center' },
-  editSaveText: { fontWeight: 'bold', fontSize: 15 },
+  editThumbsRow: { marginVertical: 10 },
+  editThumbContainer: { width: 90, height: 90, borderRadius: 12, overflow: 'hidden', marginRight: 8, position: 'relative' },
+  editThumbClose: { position: 'absolute', top: 4, right: 4, zIndex: 10 },
+  editThumbAdd: { width: 90, height: 90, borderRadius: 12, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+
+  // Carousel
+  carouselItem: { height: 280, backgroundColor: 'transparent', overflow: 'hidden' },
+  carouselDots: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 8, gap: 6 },
+  carouselDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(0,0,0,0.2)' },
+  carouselDotActive: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#000' },
+  carouselCounter: { position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3 },
+  carouselCounterText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+
+  // Copy feedback toast
+  copyToast: { position: 'absolute', bottom: 60, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.75)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, zIndex: 99 },
+  copyToastText: { color: '#fff', fontSize: 13, fontWeight: '700' },
 });

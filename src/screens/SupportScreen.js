@@ -8,7 +8,7 @@ import {
   PanResponder, KeyboardAvoidingView, Platform, RefreshControl
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons'; 
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { styles as globalStyles } from '../constants/styles';
 import * as Data from '../constants/data'; 
 import { useAppStore } from '../store/useAppStore'; 
@@ -218,7 +218,7 @@ export default function SupportScreen({ sheet, setSecondSheet, setThirdSheet }) 
 
   useEffect(() => {
     return () => {
-        if (sound) sound.unloadAsync().catch(e => console.warn('Error unloading sound:', e));
+        if (sound) { try { sound.release(); } catch (e) { console.warn('Error unloading sound:', e); } }
     };
   }, [sound]);
 
@@ -233,15 +233,15 @@ export default function SupportScreen({ sheet, setSecondSheet, setThirdSheet }) 
     }
 
     try {
-      await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
-      
-      const { sound: newSound } = await Audio.Sound.createAsync(
-        SOUND_FILES[trackId],
-        { isLooping: true, volume: 0.6, shouldPlay: true }
-      );
+      await setAudioModeAsync({ playsInSilentMode: true });
+
+      const newSound = createAudioPlayer(SOUND_FILES[trackId]);
+      newSound.loop = true;
+      newSound.volume = 0.6;
+      newSound.play();
 
       if (!isMountedRef.current || activeSoundIdRef.current !== trackId) {
-        newSound.unloadAsync().catch(() => {});
+        try { newSound.release(); } catch (_) {}
         return;
       }
 

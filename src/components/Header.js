@@ -1,6 +1,5 @@
 // client/src/components/Header.js
-// ⭐️ PRODUCTION GRADE: Ultra-Clean JSX + Smaller Elegant Icons ⭐️
-// ⭐️ SECURITY: Exact 10-second timer for Admin access, browser-safe ⭐️
+// ⭐️ PRODUCTION GRADE: Ultra-Clean JSX + Optimized Spacing ⭐️
 
 import React, { memo, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Platform, useWindowDimensions } from 'react-native';
@@ -9,19 +8,18 @@ import { useNavigation } from '@react-navigation/native';
 import { brand } from '../constants/data';
 import { useAppStore } from '../store/useAppStore'; 
 
-const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderboard }) => {
+const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderboard, openMatch }) => {
   const settings = useAppStore(state => state.userSettings || {});
   const isDark = settings.darkMode === true;
   const navigation = useNavigation();
   const { width } = useWindowDimensions();
 
-  // ----- מנגנון טיימר מדויק ל-10 שניות -----
   const timerRef = useRef(null);
 
   const handlePressIn = () => {
     timerRef.current = setTimeout(() => {
       navigation.navigate('AdminNotice');
-    }, 10000); // 10,000 מילישניות = 10 שניות בדיוק
+    }, 10000); 
   };
 
   const handlePressOut = () => {
@@ -30,13 +28,16 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
       timerRef.current = null;
     }
   };
-  // ------------------------------------------
 
   const headerBg = isDark ? '#000' : '#fff';
   const borderColor = isDark ? '#222' : '#f5f5f5';
   const iconBtnBg = isDark ? '#1C1C1E' : '#F5F7FA';
   const iconColor = isDark ? '#fff' : '#333';
   const logoKliqColor = isDark ? '#fff' : brand.blue;
+
+  // צבעים מיוחדים לריבוע של הכתר (רקע צהוב חזק יותר ומסגרת)
+  const crownBg = isDark ? 'rgba(255, 215, 0, 0.2)' : 'rgba(255, 215, 0, 0.25)';
+  const crownBorder = isDark ? 'rgba(255, 215, 0, 0.4)' : 'rgba(255, 215, 0, 0.6)';
 
   return (
     <View style={[localStyles.headerContainer, { backgroundColor: headerBg, borderBottomColor: borderColor }]}>
@@ -49,7 +50,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
           onPressOut={handlePressOut}
         >
           <View style={localStyles.logoIconBg}>
-            <Ionicons name="scan-outline" size={18} color="#fff" />
+            <Ionicons name="scan-outline" size={16} color="#fff" />
           </View>
           <View style={localStyles.logoTextContainer}>
             <Text style={[localStyles.logoKliq, { color: logoKliqColor }]}>KliQ</Text>
@@ -58,6 +59,20 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
         </TouchableOpacity>
 
         <View style={localStyles.actionsRow}>
+          
+          {/* ⚡️ 1. KLIQ SPARKS BUTTON (אש אמיתית ממערכת ההפעלה) ⚡️ */}
+          <TouchableOpacity
+            onPress={openMatch}
+            style={localStyles.matchBtn}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Open Kliq Sparks"
+          >
+            <Text style={localStyles.realFireIcon}>🔥</Text> 
+            {width > 395 && <Text style={localStyles.matchText}>Sparks</Text>}
+          </TouchableOpacity>
+
+          {/* ⚡️ 2. RADAR / LIVE BUTTON ⚡️ */}
           <TouchableOpacity
             onPress={openRadar}
             style={localStyles.radarBtn}
@@ -65,20 +80,27 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
             accessibilityRole="button"
             accessibilityLabel="Open Radar"
           >
-            <MaterialCommunityIcons name="radar" size={18} color="#fff" />
+            <MaterialCommunityIcons name="radar" size={15} color="#fff" />
             {width > 395 && <Text style={localStyles.radarText}>Live</Text>}
           </TouchableOpacity>
 
+          {/* ⚡️ 3. LEADERBOARD / CROWN BUTTON (ריבוע צהוב מודגש עם כתר זהב) ⚡️ */}
           <TouchableOpacity
             onPress={openLeaderboard}
-            style={[localStyles.iconBtn, { backgroundColor: iconBtnBg }]}
+            style={[localStyles.crownBtn, { backgroundColor: crownBg, borderColor: crownBorder, borderWidth: 1 }]}
             activeOpacity={0.7}
             accessibilityRole="button"
             accessibilityLabel="Open Leaderboard"
           >
-            <MaterialCommunityIcons name="crown" size={20} color="#FFD700" />
+            <MaterialCommunityIcons 
+              name="crown" 
+              size={20} 
+              color="#FFD700" 
+              style={localStyles.goldCrownGlow} 
+            />
           </TouchableOpacity>
           
+          {/* שאר הכפתורים נשארו בגודל הרגיל והמקורי */}
           <TouchableOpacity
             onPress={openSupport}
             style={[localStyles.iconBtn, { backgroundColor: iconBtnBg }]}
@@ -86,7 +108,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
             accessibilityRole="button"
             accessibilityLabel="Open Support"
           >
-            <Ionicons name="heart-circle-outline" size={21} color={iconColor} />
+            <Ionicons name="heart-circle-outline" size={18} color={iconColor} />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -96,7 +118,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
             accessibilityRole="button"
             accessibilityLabel="Open Search"
           >
-            <Ionicons name="search-outline" size={19} color={iconColor} />
+            <Ionicons name="search-outline" size={16} color={iconColor} />
           </TouchableOpacity>
           
           <TouchableOpacity
@@ -106,7 +128,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
             accessibilityRole="button"
             accessibilityLabel="Open Settings"
           >
-            <Ionicons name="settings-outline" size={19} color={iconColor} />
+            <Ionicons name="settings-outline" size={16} color={iconColor} />
           </TouchableOpacity>
         </View>
       </View>
@@ -118,7 +140,7 @@ export default memo(Header);
 
 const localStyles = StyleSheet.create({
     headerContainer: {
-        paddingTop: Platform.OS === 'android' ? 10 : 0, 
+        paddingTop: Platform.OS === 'android' ? 6 : 0, 
         paddingBottom: 10, 
         paddingHorizontal: 4, 
         borderBottomWidth: 1,
@@ -137,9 +159,9 @@ const localStyles = StyleSheet.create({
         marginLeft: 4 
     },
     logoIconBg: { 
-        width: 32, 
-        height: 32, 
-        borderRadius: 10, 
+        width: 28, 
+        height: 28, 
+        borderRadius: 8, 
         backgroundColor: brand.blue, 
         justifyContent: 'center', 
         alignItems: 'center', 
@@ -150,12 +172,12 @@ const localStyles = StyleSheet.create({
         alignItems: 'baseline' 
     },
     logoKliq: { 
-        fontSize: 20, 
+        fontSize: 18, 
         fontWeight: '900', 
         letterSpacing: -0.8 
     },
     logoTap: { 
-        fontSize: 20, 
+        fontSize: 18, 
         fontWeight: '300', 
         color: brand.orange, 
         letterSpacing: -0.8 
@@ -163,29 +185,67 @@ const localStyles = StyleSheet.create({
     actionsRow: { 
         flexDirection: 'row', 
         alignItems: 'center', 
-        gap: 6, 
+        gap: 5, 
         flexShrink: 1, 
         paddingRight: 4 
     },
     iconBtn: { 
-        width: 34, 
-        height: 34, 
-        borderRadius: 10, 
+        width: 30, 
+        height: 36, 
+        borderRadius: 8, 
         justifyContent: 'center', 
         alignItems: 'center' 
     },
+    // ⚡️ כפתור הכתר מורחב
+    crownBtn: { 
+        width: 38, 
+        height: 36, 
+        borderRadius: 8, 
+        justifyContent: 'center', 
+        alignItems: 'center' 
+    },
+    goldCrownGlow: {
+        textShadowColor: 'rgba(255, 215, 0, 0.4)',
+        textShadowRadius: 8,
+        textShadowOffset: { width: 0, height: 0 }
+    },
+    // ⚡️ כפתור הסטוצים/Sparks מורחב 
+    matchBtn: { 
+        flexDirection: 'row', 
+        alignItems: 'center', 
+        backgroundColor: '#1C1C1E', 
+        paddingHorizontal: 11, 
+        borderRadius: 8, 
+        height: 36, 
+        justifyContent: 'center'
+    },
+    realFireIcon: {
+        fontSize: 13,
+        marginRight: 2,
+        textShadowColor: 'rgba(255, 69, 0, 0.5)', 
+        textShadowRadius: 6,
+        textShadowOffset: { width: 0, height: 1 }
+    },
+    matchText: {
+        color: '#FF9F0A', 
+        fontWeight: '800', 
+        marginLeft: 2, 
+        fontSize: 9 
+    },
+    // ⚡️ כפתור הרדאר/Live מורחב
     radarBtn: { 
         flexDirection: 'row', 
         alignItems: 'center', 
         backgroundColor: '#FF2D55', 
-        paddingVertical: 6, 
-        paddingHorizontal: 10, 
-        borderRadius: 10 
+        paddingHorizontal: 11, 
+        borderRadius: 8, 
+        height: 36, 
+        justifyContent: 'center'
     },
     radarText: { 
         color: '#fff', 
         fontWeight: '800', 
         marginLeft: 4, 
-        fontSize: 10 
+        fontSize: 9 
     }
 });
