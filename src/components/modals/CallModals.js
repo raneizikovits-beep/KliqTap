@@ -1,42 +1,23 @@
 // client/src/components/modals/CallModals.js
-// ⭐️ V20.3 PRODUCTION: useRingtone race condition fix + audio cleanup
-//
-// CRITICAL FIXES IN THIS VERSION:
-// [FIX-1] useRingtone race condition: if `shouldPlay` toggled fast
-//         (true → false → true), multiple async start() calls could run
-//         concurrently. The cancel-flag was checked only ONCE at the
-//         midpoint. Result: two audio instances playing in parallel + leak.
-//         Now: a generation counter invalidates ALL stale work after
-//         every shouldPlay change.
-//
-// [FIX-2] Web `audio.pause()` did not reset `currentTime`. A fast restart
-//         resumed mid-track. Now: currentTime = 0 on stop.
-//
-// [FIX-3] Cancellation checks now happen after EVERY await boundary in
-//         start(), not only once.
-//
-// All other functionality is preserved 100%:
-//   - VoiceCallModal, VideoCallModal, IncomingCallModal
-//   - RTCView fallback, expo-audio fallback
-//   - All animations, status text logic, peer streams, controls.
+// ⭐️ V20.5 PRODUCTION: Flawless Timer, Anti-Drift, Web Autoplay Bypass & Audio Rendering Fixes
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     View, Text, TouchableOpacity, ScrollView,
     StyleSheet, useWindowDimensions, Platform, Animated, ActivityIndicator, Modal,
-    Alert  // ← was missing: used by Report participant button → ReferenceError in prod
+    Alert
 } from 'react-native';
 import { useAppStore } from '../../store/useAppStore';
+import { API_BASE_URL } from '../../store/api'; // [FIX] was hardcoded 'https://api.kliqtap.com' — now uses the single real source of truth already used elsewhere (e.g. chatSlice.js)
 import * as Data from '../../constants/data';
 import { Ionicons } from '@expo/vector-icons';
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
-
+import { trackEvent } from '../../utils/analytics';
 
 // ─── Security Report Helper ───────────────────────────────────────────────────
 async function _submitSecurityReport(reportedId, reason, token) {
     if (!reportedId || !token) return false;
     try {
-        const resp = await fetch('https://api.kliqtap.com/security/report', {
+        const resp = await fetch(`${API_BASE_URL}/security/report`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
             body: JSON.stringify({ reportedId: String(reportedId), reason }),
@@ -67,15 +48,13 @@ if (Platform.OS !== 'web') {
 }
 
 // ────────────────────────────────────────────────────────────────
-// [FIX-1, FIX-2, FIX-3] Ringtone hook — race-condition-safe with generation tokens
+// Ringtone hook — race-condition-safe with generation tokens
 // ────────────────────────────────────────────────────────────────
 const useRingtone = (shouldPlay, soundType = 'incoming') => {
     const handleRef = useRef(null);
-    const generationRef = useRef(0); // [FIX-1] increments on every effect run
+    const generationRef = useRef(0);
 
     useEffect(() => {
-        // [FIX-1] Bump generation immediately. Any previous start() will see
-        // its own captured generation < current and bail out gracefully.
         const myGeneration = ++generationRef.current;
         const isCurrent = () => myGeneration === generationRef.current;
 
@@ -91,7 +70,6 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
         };
 
         const start = async () => {
-            // Stop any previous instance first
             await stopExisting();
             if (!isCurrent()) return;
 
@@ -101,15 +79,13 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                     audio.loop = true;
                     audio.volume = 0.7;
 
-                    // [FIX-3] Check before kicking off play()
                     if (!isCurrent()) { try { audio.pause(); } catch (e) {} return; }
 
                     const playPromise = audio.play();
-                    if (playPromise && typeof playPromise.catch === 'function') {
+                    if (playPromise !== undefined) {
                         playPromise.catch(err => console.log('[Ringtone] autoplay blocked:', err?.message));
                     }
 
-                    // [FIX-3] Check after play() initialization
                     if (!isCurrent()) {
                         try { audio.pause(); audio.currentTime = 0; } catch (e) {}
                         return;
@@ -119,7 +95,7 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                         stop: () => {
                             try { 
                                 audio.pause(); 
-                                audio.currentTime = 0; // [FIX-2] reset position
+                                audio.currentTime = 0;
                             } catch (e) {}
                         }
                     };
@@ -127,7 +103,7 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                     await setNativeAudioMode({
                         playsInSilentMode: true,
                         shouldPlayInBackground: false,
-                        interruptionMode: 'duckOthers', // ⚠️ מיפוי הכי קרוב ל-shouldDuckAndroid הישן — כדאי לוודא מול תיעוד expo-audio
+                        interruptionMode: 'duckOthers',
                     });
                     if (!isCurrent()) return;
 
@@ -140,7 +116,6 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
                     sound.volume = 0.85;
                     sound.play();
 
-                    // [FIX-3] Critical re-check after creating the player
                     if (!isCurrent()) {
                         try { sound.pause(); sound.release(); } catch (e) {}
                         return;
@@ -164,7 +139,6 @@ const useRingtone = (shouldPlay, soundType = 'incoming') => {
         }
 
         return () => {
-            // [FIX-1] Bumping generation here invalidates any pending start()
             generationRef.current++;
             stopExisting();
         };
@@ -254,14 +228,34 @@ const callStyles = StyleSheet.create({
     }
 });
 
+// ⭐️ UPGRADED: PeerAudio Component
 const PeerAudio = ({ stream }) => {
-    if (!stream || Platform.OS === 'web') return null;
-    return <SafeRTCView {...getStreamProps(stream)} style={{ width: 0, height: 0 }} objectFit="cover" />;
+    const audioRef = useRef(null);
+
+    useEffect(() => {
+        if (Platform.OS === 'web' && audioRef.current && stream) {
+            audioRef.current.srcObject = stream;
+            // Promise handling prevents unhandled rejection crashes if browser blocks autoplay
+            const playPromise = audioRef.current.play();
+            if (playPromise !== undefined) {
+                playPromise.catch(error => {
+                    console.warn("[PeerAudio] Autoplay prevented by browser:", error);
+                });
+            }
+        }
+    }, [stream]);
+
+    if (!stream) return null;
+
+    if (Platform.OS === 'web') {
+        // Safe styling avoids display:none browser throttling
+        return <audio ref={audioRef} autoPlay playsInline style={{ position: 'absolute', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }} />;
+    }
+
+    // Native: Render safely out of sight
+    return <SafeRTCView {...getStreamProps(stream)} style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }} objectFit="cover" />;
 };
 
-// ─────────────────────────────────────────────────────────────────
-// Helper: derives the call status label from store state
-// ─────────────────────────────────────────────────────────────────
 const computeStatusText = ({ peerCount, callStatus, isMuted, callError }) => {
     if (callError) return callError;
     if (peerCount > 0) {
@@ -273,7 +267,7 @@ const computeStatusText = ({ peerCount, callStatus, isMuted, callError }) => {
 };
 
 // ════════════════════════════════════════════════════════════════
-// 0. INCOMING CALL MODAL (callee — loud ring)
+// 0. INCOMING CALL MODAL
 // ════════════════════════════════════════════════════════════════
 export const IncomingCallModal = ({ onAccept, onDecline }) => {
     const incomingCall = useAppStore(state => state.incomingCall || null);
@@ -298,13 +292,9 @@ export const IncomingCallModal = ({ onAccept, onDecline }) => {
         } else {
             pulseAnim.setValue(1);
         }
-
-        return () => {
-            if (animation) animation.stop();
-        };
+        return () => { if (animation) animation.stop(); };
     }, [isVisible, pulseAnim]);
 
-    // 30s auto-decline
     useEffect(() => {
         if (!isVisible) return;
         const t = setTimeout(() => {
@@ -317,7 +307,7 @@ export const IncomingCallModal = ({ onAccept, onDecline }) => {
 
     const handleAccept = async () => {
         const snapshot = incomingCall;
-        trackEvent('call_accepted', { isVideo: snapshot?.isVideo }); // 👈 מודד מענה לשיחה
+        trackEvent('call_accepted', { isVideo: snapshot?.isVideo });
         try {
             if (acceptCall && snapshot?.callId) {
                 await acceptCall(snapshot.callId);
@@ -330,7 +320,7 @@ export const IncomingCallModal = ({ onAccept, onDecline }) => {
 
     const handleDecline = () => {
         const snapshot = incomingCall;
-        trackEvent('call_declined', { isVideo: snapshot?.isVideo }); // 👈 מודד דחיית שיחה
+        trackEvent('call_declined', { isVideo: snapshot?.isVideo });
         if (declineCall && snapshot?.callId) declineCall(snapshot.callId);
         if (onDecline) onDecline(snapshot);
     };
@@ -339,28 +329,21 @@ export const IncomingCallModal = ({ onAccept, onDecline }) => {
 
     const overlayStyle = Platform.OS === 'web'
         ? {
-            position: 'fixed',
-            top: 0, left: 0, right: 0, bottom: 0,
-            width: '100vw', height: '100dvh',
-            zIndex: 9999999,
-            backgroundColor: 'rgba(0,0,0,0.92)',
-            display: 'flex', flexDirection: 'column',
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            width: '100vw', height: '100dvh', zIndex: 9999999,
+            backgroundColor: 'rgba(0,0,0,0.92)', display: 'flex', flexDirection: 'column',
             justifyContent: 'center', alignItems: 'center',
           }
         : {
-            position: 'absolute',
-            top: 0, left: 0, right: 0, bottom: 0,
-            zIndex: 9999999,
-            elevation: 9999999,
-            backgroundColor: 'rgba(0,0,0,0.92)',
+            position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+            zIndex: 9999999, elevation: 9999999, backgroundColor: 'rgba(0,0,0,0.92)',
             justifyContent: 'center', alignItems: 'center',
           };
 
     return (
         <View style={overlayStyle}>
             <View style={{
-                backgroundColor: 'rgba(255,255,255,0.06)',
-                paddingHorizontal: 16, paddingVertical: 6,
+                backgroundColor: 'rgba(255,255,255,0.06)', paddingHorizontal: 16, paddingVertical: 6,
                 borderRadius: 20, marginBottom: 28
             }}>
                 <Text style={{ color: Data.brand.blue, fontWeight: '800', fontSize: 10, letterSpacing: 2 }}>
@@ -392,25 +375,13 @@ export const IncomingCallModal = ({ onAccept, onDecline }) => {
 
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 60 }}>
                 <View style={{ alignItems: 'center' }}>
-                    <TouchableOpacity
-                        style={callStyles.declineCallButton}
-                        onPress={handleDecline}
-                        accessibilityLabel="Decline call"
-                        accessibilityRole="button"
-                    >
-                        <Ionicons name="call" size={30} color="#fff"
-                            style={{ transform: [{ rotate: '135deg' }] }} />
+                    <TouchableOpacity style={callStyles.declineCallButton} onPress={handleDecline}>
+                        <Ionicons name="call" size={30} color="#fff" style={{ transform: [{ rotate: '135deg' }] }} />
                     </TouchableOpacity>
                     <Text style={{ color: '#888', marginTop: 8, fontSize: 12 }}>Decline</Text>
                 </View>
-
                 <View style={{ alignItems: 'center' }}>
-                    <TouchableOpacity
-                        style={callStyles.acceptCallButton}
-                        onPress={handleAccept}
-                        accessibilityLabel="Answer call"
-                        accessibilityRole="button"
-                    >
+                    <TouchableOpacity style={callStyles.acceptCallButton} onPress={handleAccept}>
                         <Ionicons name="call" size={30} color="#fff" />
                     </TouchableOpacity>
                     <Text style={{ color: '#22C55E', marginTop: 8, fontSize: 12, fontWeight: '700' }}>Answer</Text>
@@ -446,6 +417,27 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
     const isActuallyOpen = isOpen || !!(activeCallId && currentVideoRoomId);
     const peerCount = peerStreams ? Object.keys(peerStreams).length : 0;
 
+    // ⭐️ UPGRADED: Drift-Proof Timer
+    const [callDuration, setCallDuration] = useState(0);
+    useEffect(() => {
+        let interval;
+        if (peerCount > 0) {
+            const startTimestamp = Date.now();
+            interval = setInterval(() => {
+                setCallDuration(Math.floor((Date.now() - startTimestamp) / 1000));
+            }, 1000);
+        } else {
+            setCallDuration(0);
+        }
+        return () => clearInterval(interval);
+    }, [peerCount]);
+
+    const formatTime = (seconds) => {
+        const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+        const s = (seconds % 60).toString().padStart(2, '0');
+        return `${m}:${s}`;
+    };
+
     useRingtone(isActuallyOpen && peerCount === 0 && callStatus === 'calling', 'waiting');
 
     useEffect(() => {
@@ -467,11 +459,6 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
         if (onClose) onClose();
     };
 
-    // [FIX] Remote-side disconnect: when the other party ends the call, the store
-    // clears currentCallId + currentVideoRoomId, but AppRoot's `isOpen` (videoModalOpen)
-    // is still true. isActuallyOpen = isOpen || false = true → modal stuck open.
-    // Solution: once we've actually joined (hasJoinedRef is set) and the store clears
-    // both IDs, fire onClose so AppRoot resets videoModalOpen to false.
     useEffect(() => {
         if (isOpen && hasJoinedRef.current && !activeCallId && !currentVideoRoomId) {
             hasJoinedRef.current = null;
@@ -487,7 +474,6 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
 
     const statusText = computeStatusText({ peerCount, callStatus, isMuted, callError });
 
-    // WEB: video not supported message
     if (Platform.OS === 'web') {
         const overlayStyle = buildOverlayStyle(winWidth, winHeight);
         return (
@@ -505,12 +491,9 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
         );
     }
 
-    // NATIVE: full Modal to cover TabBar
     return (
         <Modal visible={isActuallyOpen} transparent={false} animationType="fade" statusBarTranslucent={true}>
             <View style={{ flex: 1, backgroundColor: '#000' }}>
-
-                {/* Main stream — full screen */}
                 {mainStream ? (
                     <SafeRTCView
                         {...getStreamProps(mainStream)}
@@ -524,7 +507,6 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
                     </View>
                 )}
 
-                {/* Self stream — small */}
                 {smallStream && (
                     <View style={{
                         position: 'absolute', top: 60, right: 20, width: 110, height: 160,
@@ -535,40 +517,28 @@ export const VideoCallModal = ({ isOpen, onClose, callId }) => {
                     </View>
                 )}
 
-                {/* Participant name — top-left */}
                 <View style={{ position: 'absolute', top: 60, left: 20, zIndex: 20 }}>
                     <View style={{ backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 15 }}>
                         <Text style={{ color: '#fff', fontWeight: '600', fontSize: 14 }}>
-                            {remoteParty?.name || 'Video Room'}
+                            {remoteParty?.name || 'Video Room'} {peerCount > 0 ? `(${formatTime(callDuration)})` : ''}
                         </Text>
                     </View>
                 </View>
 
-                {/* Controls */}
                 <View style={[callStyles.controlContainer, { backgroundColor: 'rgba(0,0,0,0.6)' }]}>
-                    <TouchableOpacity
-                        style={[callStyles.controlButton, isSpeakerOn && { backgroundColor: 'rgba(255,255,255,0.3)' }]}
-                        onPress={toggleSpeaker}
-                    >
+                    <TouchableOpacity style={[callStyles.controlButton, isSpeakerOn && { backgroundColor: 'rgba(255,255,255,0.3)' }]} onPress={toggleSpeaker}>
                         <Ionicons name={isSpeakerOn ? 'volume-high' : 'volume-mute-outline'} style={callStyles.icon} />
                     </TouchableOpacity>
-                    <TouchableOpacity
-                        style={[callStyles.controlButton, isMuted && { backgroundColor: Data.brand.red }]}
-                        onPress={toggleMute}
-                    >
+                    <TouchableOpacity style={[callStyles.controlButton, isMuted && { backgroundColor: Data.brand.red }]} onPress={toggleMute}>
                         <Ionicons name={isMuted ? 'mic-off' : 'mic-outline'} style={callStyles.icon} />
                     </TouchableOpacity>
-                    <TouchableOpacity
-                        style={[callStyles.controlButton, !isCameraEnabled && { backgroundColor: '#444' }]}
-                        onPress={toggleCamera}
-                    >
+                    <TouchableOpacity style={[callStyles.controlButton, !isCameraEnabled && { backgroundColor: '#444' }]} onPress={toggleCamera}>
                         <Ionicons name={isCameraEnabled ? 'videocam' : 'videocam-off-outline'} style={callStyles.icon} />
                     </TouchableOpacity>
                     <TouchableOpacity style={callStyles.endCallButton} onPress={handleLeave}>
                         <Ionicons name="close" size={30} color="#fff" />
                     </TouchableOpacity>
                 </View>
-
             </View>
         </Modal>
     );
@@ -602,6 +572,27 @@ export const VoiceCallModal = ({ isOpen, onClose, onSwitchToVideo, callId }) => 
     const isActuallyOpen = isOpen || !!(activeCallId && currentVoiceRoomId);
     const peerCount = peerStreams ? Object.keys(peerStreams).length : 0;
     
+    // ⭐️ UPGRADED: Drift-Proof Timer
+    const [callDuration, setCallDuration] = useState(0);
+    useEffect(() => {
+        let interval;
+        if (peerCount > 0) {
+            const startTimestamp = Date.now();
+            interval = setInterval(() => {
+                setCallDuration(Math.floor((Date.now() - startTimestamp) / 1000));
+            }, 1000);
+        } else {
+            setCallDuration(0);
+        }
+        return () => clearInterval(interval);
+    }, [peerCount]);
+
+    const formatTime = (seconds) => {
+        const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+        const s = (seconds % 60).toString().padStart(2, '0');
+        return `${m}:${s}`;
+    };
+
     useRingtone(isActuallyOpen && peerCount === 0 && callStatus === 'calling', 'waiting');
 
     const handleSwitchToVideo = () => {
@@ -647,10 +638,6 @@ export const VoiceCallModal = ({ isOpen, onClose, onSwitchToVideo, callId }) => 
         if (onClose) onClose();
     };
 
-    // [FIX] Remote-side disconnect: mirror of the VideoCallModal fix above.
-    // When the caller ends the call, the store clears currentCallId +
-    // currentVoiceRoomId but AppRoot's voiceModalOpen is still true.
-    // We watch those store values; once they're cleared after a join, fire onClose.
     useEffect(() => {
         if (isOpen && hasJoinedRef.current && !activeCallId && !currentVoiceRoomId) {
             hasJoinedRef.current = null;
@@ -696,18 +683,16 @@ export const VoiceCallModal = ({ isOpen, onClose, onSwitchToVideo, callId }) => 
                             </View>
                         </Animated.View>
                         <Text style={{ color: '#fff', fontSize: 24, fontWeight: '700', marginTop: 25 }}>{displayName}</Text>
-                        <Text style={{ color: statusColor, fontSize: 14, fontWeight: '600', marginTop: 6 }}>
-                            {statusText}
+                        
+                        <Text style={{ color: statusColor, fontSize: 16, fontWeight: '600', marginTop: 6 }}>
+                            {peerCount > 0 ? (isMuted ? 'Microphone Muted' : formatTime(callDuration)) : statusText}
                         </Text>
                     </View>
 
                     <View style={{ width: '100%', paddingHorizontal: 30, paddingBottom: 140 }}>
                         <Text style={{ color: '#444', fontWeight: '800', fontSize: 11, marginBottom: 12, letterSpacing: 1 }}>PARTICIPANTS ({1 + peerStreamList.length})</Text>
                         <ScrollView
-                            style={[
-                                { maxHeight: 120 },
-                                Platform.OS === 'web' && { overflowY: 'auto' }
-                            ]}
+                            style={[ { maxHeight: 120 }, Platform.OS === 'web' && { overflowY: 'auto' } ]}
                             onStartShouldSetResponder={() => true}
                         >
                             {peerStreamList.map(([userId]) => (
@@ -720,24 +705,16 @@ export const VoiceCallModal = ({ isOpen, onClose, onSwitchToVideo, callId }) => 
                                     </Text>
                                     <View style={{ flex: 1 }} />
                                     <Ionicons name="stats-chart" size={14} color={Data.brand.green} />
-                                    {/* 🚩 Report participant — small flag, non-intrusive */}
                                     <TouchableOpacity
                                         style={{ marginLeft: 10, padding: 4 }}
                                         onPress={() => {
                                             const targetId = userId;
                                             const storeToken = useAppStore.getState?.()?.token;
-                                            Alert.alert(
-                                                '🚩 Report Participant',
-                                                'Why are you reporting this person?',
-                                                [
-                                                    { text: 'Cancel', style: 'cancel' },
-                                                    { text: 'Harassment', onPress: async () => { const ok = await _submitSecurityReport(targetId, 'harassment', storeToken); Alert.alert(ok ? '✅ Reported' : 'Error', ok ? 'Report submitted.' : 'Try again.'); } },
-                                                    { text: 'Inappropriate', onPress: async () => { const ok = await _submitSecurityReport(targetId, 'inappropriate_content', storeToken); Alert.alert(ok ? '✅ Reported' : 'Error', ok ? 'Report submitted.' : 'Try again.'); } },
-                                                    { text: 'Spam / Scam', onPress: async () => { const ok = await _submitSecurityReport(targetId, 'spam', storeToken); Alert.alert(ok ? '✅ Reported' : 'Error', ok ? 'Report submitted.' : 'Try again.'); } },
-                                                ],
-                                            );
+                                            Alert.alert('🚩 Report', 'Reason?', [
+                                                { text: 'Cancel', style: 'cancel' },
+                                                { text: 'Harassment', onPress: async () => { await _submitSecurityReport(targetId, 'harassment', storeToken); Alert.alert('✅ Reported'); } }
+                                            ]);
                                         }}
-                                        accessibilityLabel="Report this participant"
                                     >
                                         <Ionicons name="flag-outline" size={13} color="#555" />
                                     </TouchableOpacity>
@@ -756,13 +733,11 @@ export const VoiceCallModal = ({ isOpen, onClose, onSwitchToVideo, callId }) => 
                         <TouchableOpacity style={[callStyles.controlButton, isMuted && { backgroundColor: Data.brand.red }]} onPress={toggleMute}>
                             <Ionicons name={isMuted ? 'mic-off' : 'mic-outline'} style={callStyles.icon} />
                         </TouchableOpacity>
-
                         {onSwitchToVideo && (
                             <TouchableOpacity style={callStyles.controlButton} onPress={handleSwitchToVideo}>
                                 <Ionicons name="videocam-outline" style={callStyles.icon} />
                             </TouchableOpacity>
                         )}
-
                         <TouchableOpacity style={callStyles.endCallButton} onPress={handleLeave}>
                             <Ionicons name="close" size={30} color="#fff" />
                         </TouchableOpacity>

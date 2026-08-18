@@ -22,7 +22,7 @@ export default function AboutKliqModal({ visible, onClose }) {
             <Text style={styles.missionText}>
               KliqTap was born from a simple realization: Users have become the product. 
               Toxic algorithms, digital loneliness, and zero privacy are the new norms. 
-              We are reclaiming social connection[cite: 11, 16].
+              We are reclaiming social connection.
             </Text>
           </LinearGradient>
 
@@ -33,7 +33,7 @@ export default function AboutKliqModal({ visible, onClose }) {
               Unlike traditional feeds designed for outrage and infinite scrolling, 
               our algorithm matches you instantly to hyper-relevant micro-communities 
               based on your real-time vibe. We use AI to get you OFF the screen and 
-              into safe, authentic physical meetups[cite: 11, 17].
+              into safe, authentic physical meetups.
             </Text>
           </View>
 
@@ -51,7 +51,7 @@ export default function AboutKliqModal({ visible, onClose }) {
               As a PhD Candidate in Business Administration and a seasoned entrepreneur in Cebu's 
               real estate market, Ran combined deep academic research with technical execution 
               to build KliqTap solo. His mission: Build an "Architecture of Trust" where users 
-              are partners, not products[cite: 11, 14].
+              are partners, not products.
             </Text>
             
             <View style={styles.academicBadges}>
@@ -66,12 +66,12 @@ export default function AboutKliqModal({ visible, onClose }) {
              <View style={styles.pillar}>
                 <Ionicons name="shield-half" size={24} color="#6200EE" />
                 <Text style={styles.pillarTitle}>True Deletion</Text>
-                <Text style={styles.pillarDesc}>100% Data Sovereignty. When you delete it, it's gone forever[cite: 11].</Text>
+                <Text style={styles.pillarDesc}>100% Data Sovereignty. When you delete it, it's gone forever.</Text>
              </View>
              <View style={styles.pillar}>
                 <Ionicons name="people" size={24} color="#2196F3" />
                 <Text style={styles.pillarTitle}>Democracy</Text>
-                <Text style={styles.pillarDesc}>Features and rules are dictated by user majority vote[cite: 11, 16].</Text>
+                <Text style={styles.pillarDesc}>Features and rules are dictated by user majority vote.</Text>
              </View>
           </View>
 

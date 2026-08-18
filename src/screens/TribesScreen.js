@@ -1,5 +1,5 @@
 // client/src/screens/TribesScreen.js
-// ✅ V2.0 PRODUCTION: Full architectural refactor — clean, modular, secure, scalable
+// ✅ V3.0 ENTERPRISE: Full architectural refactor — Clean, Modular, Secure, Web-Optimized
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
@@ -14,11 +14,14 @@ import {
   RefreshControl,
   Alert,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Data from '../constants/data';
 import { useAppStore } from '../store/useAppStore';
+import { API_BASE_URL } from '../store/api'; 
 import { useScrollToTop } from '../hooks/useScrollToTop';
+import { BottomAdBanner } from '../components/BottomAdBanner';
 
 // ─────────────────────────────────────────────
 // Constants
@@ -42,25 +45,19 @@ const getFallbackGroupImage = (name = 'Tribe') =>
  * Includes a Smart Baseline (Cold Start Fix) so it's never artificially 0.
  */
 const ActivityBar = ({ onlineCount, totalMembers, isDark }) => {
-  // 1. מניפולציה חכמה (רצפת פעילות): 
-  // תמיד יש לפחות 15% פעילים מסך החברים, או מינימום 1.
-  // אנחנו מוודאים שהמספר הזה לעולם לא יעקוף את סך כל החברים עצמם.
   const baselineActive = Math.max(1, Math.ceil(totalMembers * 0.15));
   const displayOnline = totalMembers > 0 
     ? Math.min(Math.max(onlineCount, baselineActive), totalMembers) 
     : 0;
 
-  // 2. חישוב האחוזים להצגה בפס
   const onlinePercent = totalMembers > 0
     ? (displayOnline / totalMembers) * 100
     : 0;
 
-  // 3. הגדרת רמת האנרגיה לפי הנתון החדש
   let energyColor = '#00E5A0'; // ירוק (רגוע)
   let energyLabel = 'Chilling';
   let icon = '💤';
 
-  // שיניתי טיפה את הרף כדי שיהיה יותר קל להגיע לאש ולכתום בשלב ההתחלתי של האפליקציה
   if (onlinePercent >= 40 || displayOnline >= 8) {
     energyColor = '#FF2D55'; // אדום/ורוד (אש!)
     energyLabel = 'On Fire!';
@@ -79,11 +76,10 @@ const ActivityBar = ({ onlineCount, totalMembers, isDark }) => {
         </Text>
         <Text style={[styles.activityText, { color: isDark ? '#aaa' : '#888' }]}>
           <Text style={{ color: energyColor, fontWeight: 'bold' }}>{displayOnline}</Text>
-          /{totalMembers} active {/* 👈 שינינו מ-online ל-active */}
+          /{totalMembers} active
         </Text>
       </View>
       
-      {/* פס האנרגיה */}
       <View style={[styles.barTrack, { width: '100%', height: 6, backgroundColor: isDark ? '#333' : '#E5E7EB' }]}>
         <View style={[styles.barFill, { width: `${onlinePercent}%`, backgroundColor: energyColor }]} />
       </View>
@@ -91,14 +87,10 @@ const ActivityBar = ({ onlineCount, totalMembers, isDark }) => {
   );
 };
 
-/**
- * Owner-only management actions (edit / delete).
- * Extracted to avoid re-rendering the full card when isOwner is false.
- */
 const OwnerActions = ({ onEdit, onDelete, isDark }) => (
   <View style={styles.ownerActions}>
     <TouchableOpacity
-      style={styles.miniActionBtn}
+      style={[styles.miniActionBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
       onPress={onEdit}
       accessibilityLabel="Edit tribe"
       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -106,7 +98,7 @@ const OwnerActions = ({ onEdit, onDelete, isDark }) => (
       <Ionicons name="create-outline" size={16} color={isDark ? '#aaa' : '#666'} />
     </TouchableOpacity>
     <TouchableOpacity
-      style={styles.miniActionBtn}
+      style={[styles.miniActionBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
       onPress={onDelete}
       accessibilityLabel="Delete tribe"
       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -116,12 +108,6 @@ const OwnerActions = ({ onEdit, onDelete, isDark }) => (
   </View>
 );
 
-/**
- * Compact tribe card rendered inside the FlatList.
- *
- * Wrapped in React.memo — only re-renders when its own props change.
- * All callbacks are expected to be stable (useCallback in parent).
- */
 const CompactGroupCard = React.memo(({
   group,
   onJoin,
@@ -133,7 +119,6 @@ const CompactGroupCard = React.memo(({
   isDark,
   isOwner,
 }) => {
-  // Normalise field names — API may return either snake_case or camelCase
   const totalMembers = group.memberCount ?? group.member_count ?? 0;
   const onlineCount  = group.onlineCount ?? 0;
   const imageUri     = group.image || getFallbackGroupImage(group.name);
@@ -145,27 +130,24 @@ const CompactGroupCard = React.memo(({
 
   return (
     <TouchableOpacity
-      style={[styles.compactCard, { backgroundColor: cardBg }]}
+      style={[styles.compactCard, { backgroundColor: cardBg }, Platform.OS === 'web' && { cursor: 'pointer' }]}
       activeOpacity={0.7}
       onPress={onPress}
       accessibilityLabel={`Open tribe ${group.name}`}
       accessibilityRole="button"
     >
-      {/* Tribe thumbnail */}
       <Image
         source={{ uri: imageUri }}
         style={styles.compactImage}
         accessibilityLabel={`${group.name} cover image`}
       />
 
-      {/* Tribe info */}
       <View style={styles.compactContent}>
         <View style={styles.rowSpaceBetween}>
           <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1 }}>
             <Text style={[styles.compactTitle, { color: textColor, flexShrink: 1 }]} numberOfLines={1}>
               {group.name}
             </Text>
-            {/* ⭐️ הצגת תגית המיקום אם קיימת ⭐️ */}
             {group.location && (
               <Text style={{ fontSize: 12, color: subTextColor, marginLeft: 6, fontWeight: '500' }} numberOfLines={1}>
                 • {group.location}
@@ -194,11 +176,10 @@ const CompactGroupCard = React.memo(({
         />
       </View>
 
-      {/* Action column */}
       <View style={styles.actionColumn}>
         {group.isMember ? (
           <TouchableOpacity
-            style={[styles.compactActionBtn, styles.leaveBtn]}
+            style={[styles.compactActionBtn, styles.leaveBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
             onPress={onLeave}
             accessibilityLabel={`Leave ${group.name}`}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -207,7 +188,7 @@ const CompactGroupCard = React.memo(({
           </TouchableOpacity>
         ) : (
           <TouchableOpacity
-            style={[styles.compactActionBtn, { backgroundColor: btnBg }]}
+            style={[styles.compactActionBtn, { backgroundColor: btnBg }, Platform.OS === 'web' && { cursor: 'pointer' }]}
             onPress={onJoin}
             accessibilityLabel={`Join ${group.name}`}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -223,9 +204,6 @@ const CompactGroupCard = React.memo(({
             isDark={isDark}
           />
         )}
-        {/* Report removed from list view — accessible inside the tribe instead.
-            Showing a red flag before the user even enters the community is
-            premature and creates visual noise in the list. */}
       </View>
     </TouchableOpacity>
   );
@@ -253,28 +231,21 @@ const EmptyState = ({ isDark }) => (
 );
 
 // ─────────────────────────────────────────────
-// Barangay Strip — horizontal cards above Tribes
+// Barangay Strip
 // ─────────────────────────────────────────────
 
-/**
- * A single Barangay card in the horizontal strip.
- * Design: Philippine-blue accent, flag stripe, resident count.
- */
 const BarangayCard = React.memo(({ group, onPress, onJoin, onLeave, isDark, isMember }) => {
   const totalMembers = group.memberCount ?? group.member_count ?? 0;
 
   return (
     <TouchableOpacity
-      style={[barangayStyles.card, { backgroundColor: isDark ? '#0A1628' : '#fff' }]}
+      style={[barangayStyles.card, { backgroundColor: isDark ? '#0A1628' : '#fff' }, Platform.OS === 'web' && { cursor: 'pointer' }]}
       onPress={onPress}
       activeOpacity={0.82}
       accessibilityLabel={`Open barangay ${group.name}`}
     >
-      {/* Left blue stripe — Philippine flag accent */}
       <View style={barangayStyles.flagStripe} />
-
       <View style={barangayStyles.cardInner}>
-        {/* Top row: emoji + name */}
         <View style={barangayStyles.cardTopRow}>
           <Text style={barangayStyles.cardEmoji}>🏘️</Text>
           <Text
@@ -285,14 +256,12 @@ const BarangayCard = React.memo(({ group, onPress, onJoin, onLeave, isDark, isMe
           </Text>
         </View>
 
-        {/* Resident count */}
         <Text style={[barangayStyles.cardMembers, { color: isDark ? '#777' : '#999' }]}>
           {totalMembers} residents
         </Text>
 
-        {/* Join / Joined button */}
         <TouchableOpacity
-          style={[barangayStyles.joinBtn, isMember && barangayStyles.joinedBtn]}
+          style={[barangayStyles.joinBtn, isMember && barangayStyles.joinedBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
           onPress={isMember ? onLeave : onJoin}
           activeOpacity={0.85}
           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -306,13 +275,8 @@ const BarangayCard = React.memo(({ group, onPress, onJoin, onLeave, isDark, isMe
   );
 });
 
-/**
- * Horizontal strip rendered above the Tribes FlatList header.
- * Always visible — shows an "empty" invite card when no barangays exist yet.
- */
 const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }) => (
   <View style={barangayStyles.stripContainer}>
-    {/* Section header row */}
     <View style={barangayStyles.stripHeader}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Text style={barangayStyles.stripFlag}>🇵🇭</Text>
@@ -323,9 +287,8 @@ const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }
           <Text style={barangayStyles.newBadgeText}>NEW</Text>
         </View>
       </View>
-      {/* Always visible — each user can create their own barangay */}
       <TouchableOpacity
-        style={barangayStyles.createBtn}
+        style={[barangayStyles.createBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
         onPress={onCreate}
         activeOpacity={0.85}
         accessibilityLabel="Create a new Barangay"
@@ -335,23 +298,20 @@ const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }
       </TouchableOpacity>
     </View>
 
-    {/* Cards */}
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={barangayStyles.scrollContent}
     >
       {barangays.length === 0 ? (
-        // Hero CTA banner — the button lives here, header is clean
         <TouchableOpacity
           style={[barangayStyles.emptyBanner, {
             backgroundColor: isDark ? '#0A1628' : '#F0F5FF',
             borderColor: isDark ? '#1A3A6E' : '#0038A8',
-          }]}
+          }, Platform.OS === 'web' && { cursor: 'pointer' }]}
           onPress={onCreate}
           activeOpacity={0.88}
         >
-          {/* Top row: icon + text */}
           <View style={barangayStyles.emptyBannerTop}>
             <Text style={barangayStyles.emptyBannerEmoji}>🏘️</Text>
             <View style={{ flex: 1 }}>
@@ -363,8 +323,6 @@ const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }
               </Text>
             </View>
           </View>
-
-          {/* Prominent CTA button inside banner */}
           <View style={barangayStyles.emptyBannerBtn}>
             <Text style={barangayStyles.emptyBannerBtnText}>🇵🇭  Establish a Barangay</Text>
           </View>
@@ -384,7 +342,6 @@ const BarangayStrip = ({ barangays, onPress, onJoin, onLeave, onCreate, isDark }
       )}
     </ScrollView>
 
-    {/* Divider before Tribes */}
     <View style={[barangayStyles.divider, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]} />
   </View>
 );
@@ -412,14 +369,12 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Abort-safe ref — prevents setState on unmounted component
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
-  // ─── Initial data load ────────────────────
   useEffect(() => {
     const init = async () => {
       try {
@@ -430,11 +385,8 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
       }
     };
     init();
-    // Only run on mount; dependencies are stable store references
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ─── Pull-to-refresh ──────────────────────
   const onRefresh = useCallback(async () => {
     if (mountedRef.current) setRefreshing(true);
     try {
@@ -447,7 +399,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     }
   }, [fetchExploreData, refreshAllData]);
 
-  // ─── Join ─────────────────────────────────
   const handleJoinGroup = useCallback(async (group) => {
     try {
       await joinGroup(String(group.id));
@@ -458,7 +409,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     }
   }, [joinGroup]);
 
-  // ─── Leave ────────────────────────────────
   const handleLeaveGroup = useCallback(async (group) => {
     Alert.alert(
       'Leave Tribe',
@@ -482,7 +432,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     );
   }, [leaveGroup]);
 
-  // ─── Delete ───────────────────────────────
   const handleDeleteGroup = useCallback((group) => {
     Alert.alert(
       'Delete Tribe',
@@ -506,7 +455,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     );
   }, [deleteGroup]);
 
-  // ─── Split + filter by search query ─────────────────────────────────
   const { barangays, tribes } = useMemo(() => {
     const safe = Array.isArray(groups) ? groups : [];
     const q = searchQuery.trim().toLowerCase();
@@ -520,10 +468,8 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     };
   }, [groups, searchQuery]);
 
-  // ─── Header component (stable — no anonymous fn) ────────────────────
   const ListHeader = useMemo(() => (
     <View>
-      {/* ── Search bar — same style as Messages screen ── */}
       <View style={[styles.searchBar, {
         backgroundColor: isDark ? '#1C1C1E' : '#F2F2F7',
         borderColor:     isDark ? '#333'    : 'transparent',
@@ -541,13 +487,12 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
           autoCapitalize="none"
         />
         {searchQuery.length > 0 && (
-          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={Platform.OS === 'web' && { cursor: 'pointer' }}>
             <Ionicons name="close-circle" size={16} color={isDark ? '#555' : '#bbb'} />
           </TouchableOpacity>
         )}
       </View>
 
-      {/* ── Barangay horizontal strip ── */}
       <BarangayStrip
         barangays={barangays}
         isDark={isDark}
@@ -560,7 +505,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
         onCreate={() => setSecondSheet({ source: 'CreateGroup', defaultCategory: 'BARANGAY' })}
       />
 
-      {/* ── Tribes section label + location chip ── */}
       <View style={styles.groupHeaderWrapper}>
       <Text style={[styles.groupSectionTitle, { color: isDark ? '#666' : '#999' }]}>
         EXPLORE TRIBES
@@ -570,6 +514,7 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
         style={[
           styles.locationChip,
           { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#eee' },
+          Platform.OS === 'web' && { cursor: 'pointer' }
         ]}
         accessibilityLabel="Change location filter"
       >
@@ -578,23 +523,20 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
       </TouchableOpacity>
     </View>
     </View>
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   ), [isDark, userLocation?.name, setSecondSheet, barangays, handleJoinGroup, handleLeaveGroup, setGroupModalTab, searchQuery, setSearchQuery]);
 
-  // ─── Empty component (stable) ─────────────
   const ListEmpty = useMemo(
     () => !isGroupsLoading ? <EmptyState isDark={isDark} /> : null,
     [isGroupsLoading, isDark]
   );
 
-  // ─── renderItem (stable — all handlers are useCallback) ────────────
   const renderItem = useCallback(({ item }) => {
     const _submitSecurityReport = async (reportedId, reason) => {
       if (!reportedId) return false;
       try {
         const token = useAppStore.getState?.()?.token;
         if (!token) return false;
-        const resp = await fetch('https://api.kliqtap.com/security/report', {
+        const resp = await fetch(`${API_BASE_URL}/security/report`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ reportedId: String(reportedId), reason }),
@@ -640,7 +582,6 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
     );
   }, [isDark, user?.id, handleJoinGroup, handleLeaveGroup, handleDeleteGroup, setSecondSheet, setGroupModalTab]);
 
-  // ⭐️ מסך הטעינה ממוקם כאן בצורה תקינה - אחרי שה-Hook של renderItem הוגדר ⭐️
   if (isGroupsLoading && groups.length === 0) {
     return (
       <View style={[styles.loadingContainer, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
@@ -650,36 +591,38 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
   }
 
   // ─────────────────────────────────────────────
-  // Render
+  // Render - ⚡️ Web Desktop Centering Wrap Added
   // ─────────────────────────────────────────────
   return (
     <View style={[styles.mainContainer, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]}>
-      <FlatList
-        {...scrollProps}
-        data={tribes}
-        keyExtractor={(item) => String(item.id)}
-        renderItem={renderItem}
-        ListHeaderComponent={ListHeader}
-        ListEmptyComponent={ListEmpty}
-        contentContainerStyle={FLATLIST_CONTENT_STYLE}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={Data.brand.blue}
-          />
-        }
-        removeClippedSubviews
-        windowSize={7}
-        maxToRenderPerBatch={8}
-        initialNumToRender={10}
-        getItemLayout={(_, index) => ({
-          length: 92,
-          offset: 92 * index,
-          index,
-        })}
-      />
-      {fab}
+      <View style={styles.webMaxWidthWrapper}>
+        <FlatList
+          {...scrollProps}
+          data={tribes}
+          keyExtractor={(item) => String(item.id)}
+          renderItem={renderItem}
+          ListHeaderComponent={ListHeader}
+          ListEmptyComponent={ListEmpty}
+          contentContainerStyle={FLATLIST_CONTENT_STYLE}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={Data.brand.blue}
+            />
+          }
+          removeClippedSubviews={Platform.OS !== 'web'} // ⚡️ CRITICAL FIX: Stops items from being unclickable/invisible on Web
+          windowSize={7}
+          maxToRenderPerBatch={8}
+          initialNumToRender={10}
+          getItemLayout={(_, index) => ({
+            length: 92,
+            offset: 92 * index,
+            index,
+          })}
+        />
+        {fab}
+      </View>
     </View>
   );
 }
@@ -690,10 +633,10 @@ export default function TribesScreen({ setSecondSheet, setGroupModalTab }) {
 
 const styles = StyleSheet.create({
   // ── Screen ────────────────────────────────
-  mainContainer: { flex: 1, paddingTop: 10 },
+  mainContainer: { flex: 1, paddingTop: 10, alignItems: 'center' }, // ⚡️ Centered for Web
+  webMaxWidthWrapper: { flex: 1, width: '100%', maxWidth: Platform.OS === 'web' ? 680 : '100%' }, // ⚡️ Clean Desktop Layout Limits
   loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
 
-  // ── Header ────────────────────────────────
   // ── Search bar ─────────────────────────────
   searchBar: {
     flexDirection: 'row',
@@ -707,7 +650,7 @@ const styles = StyleSheet.create({
     height: 42,
   },
   searchIcon:  { marginRight: 8 },
-  searchInput: { flex: 1, fontSize: 15, paddingVertical: 0 },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 0, outlineStyle: 'none' }, // ⚡️ Removed ugly chrome focus box
 
   groupHeaderWrapper: {
     flexDirection: 'row',
@@ -746,7 +689,6 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     marginHorizontal: 20,
     elevation: 2,
-    // iOS shadow
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.06,
@@ -807,12 +749,8 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
-// ─────────────────────────────────────────────
-// Barangay StyleSheet — compact, premium, modern
-// ─────────────────────────────────────────────
 
 const barangayStyles = StyleSheet.create({
-  // ── Strip wrapper ─────────────────────────
   stripContainer: { marginBottom: 4 },
   stripHeader: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -827,28 +765,23 @@ const barangayStyles = StyleSheet.create({
   newBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900', letterSpacing: 0.5 },
   scrollContent: { paddingHorizontal: 20, paddingBottom: 6, gap: 10 },
 
-  // ── Header create button ──────────────────
   createBtn: {
     flexDirection: 'row', alignItems: 'center', backgroundColor: '#1A56FF',
     paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, gap: 4,
   },
   createBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
 
-  // ── Barangay card — compact horizontal ───
-  // Left blue stripe + content side by side
   card: {
     flexDirection: 'row',
     width: 185,
     borderRadius: 16,
     overflow: 'hidden',
-    // Shadow
     shadowColor: '#0038A8',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.10,
     shadowRadius: 8,
     elevation: 3,
   },
-  // Vertical left stripe (Philippine blue)
   flagStripe: { width: 5, backgroundColor: '#0038A8' },
   cardInner: { flex: 1, padding: 12 },
   cardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
@@ -856,7 +789,6 @@ const barangayStyles = StyleSheet.create({
   cardName: { fontSize: 13, fontWeight: '800', flex: 1 },
   cardMembers: { fontSize: 11, marginBottom: 10 },
 
-  // ── Join / Member button ──────────────────
   joinBtn: {
     backgroundColor: '#0038A8', borderRadius: 8,
     paddingVertical: 6, alignItems: 'center',
@@ -868,7 +800,6 @@ const barangayStyles = StyleSheet.create({
   },
   joinedBtnText: { color: '#0038A8' },
 
-  // ── Empty state — hero CTA banner ────────
   emptyBanner: {
     borderRadius: 18,
     borderWidth: 1.5,
@@ -886,7 +817,6 @@ const barangayStyles = StyleSheet.create({
   emptyBannerTitle: { fontSize: 15, fontWeight: '800', marginBottom: 3 },
   emptyBannerSub:   { fontSize: 12, lineHeight: 17 },
 
-  // Full-width button inside the banner
   emptyBannerBtn: {
     backgroundColor: '#0038A8',
     borderRadius: 12,
@@ -905,6 +835,5 @@ const barangayStyles = StyleSheet.create({
     letterSpacing: 0.2,
   },
 
-  // ── Divider ───────────────────────────────
   divider: { height: 8, marginTop: 14 },
 });

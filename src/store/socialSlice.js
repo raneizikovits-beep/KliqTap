@@ -42,6 +42,10 @@ export const socialInitialState = {
     aiRecommendations: [],
     communityVibe: [],
 
+    // ⚡️ Kliq Sparks
+    matchResults: null,
+    isMatchLoading: false,
+
     supportTickets: [],
     isSupportLoading: false,
 
@@ -827,6 +831,99 @@ const createSocialSlice = (set, get) => ({
         } catch (e) {
             set({ communityVibe: [] });
         }
+    },
+
+    // ============================================================
+    // ⚡️ KLIQ SPARKS — discovery fetch + generic settings writer
+    // ============================================================
+
+    // POST /geo/radar, body {lat, lon, mode} — was GET+query until the
+    // backend moved to POST+body (V7.1, geo.controller.ts) to stop putting
+    // coordinates in URLs/access logs. Updated to match. Reuses the location
+    // already in state instead of asking GPS again here. filter is
+    // deliberately NOT sent — filtering happens client-side in
+    // KliqSparksModal's filteredUsers, so this always fetches the full
+    // candidate set once per open.
+    fetchMatchData: async () => {
+        let { user } = get();
+        if (!user?.latitude || !user?.longitude) {
+            await get().syncLocationSilently?.();
+            user = get().user;
+        }
+        if (!user?.latitude || !user?.longitude) {
+            // No location available (GPS off / permission denied) — matches
+            // syncLocationSilently's own silent-exit behavior rather than
+            // throwing a user-facing error for something out of their control
+            // right now.
+            set({ isMatchLoading: false });
+            return;
+        }
+
+        set({ isMatchLoading: true });
+        try {
+            const data = await fetchAPI('/geo/radar', {
+                method: 'POST',
+                body: JSON.stringify({
+                    lat: user.latitude,
+                    lon: user.longitude,
+                    mode: 'match',
+                }),
+            });
+            set({ matchResults: { users: data?.users || [] }, isMatchLoading: false });
+        } catch (e) {
+            if (__DEV__) console.warn('[SocialSlice] fetchMatchData error:', e?.message);
+            set({ isMatchLoading: false });
+        }
+    },
+
+    // Generic PATCH /users/settings writer. Optimistic — updates userSettings
+    // immediately, rolls back and re-throws on failure (matches how
+    // updateUserProfile in authSlice.js already handles PATCH /users/me, so
+    // callers like KliqSparksModal's handleSaveProfile can keep using
+    // try/catch around it exactly as already written).
+    updateSetting: async (key, value) => {
+        const { userSettings } = get();
+        const previousValue = userSettings?.[key];
+        set({ userSettings: { ...userSettings, [key]: value } });
+        try {
+            await fetchAPI('/users/settings', {
+                method: 'PATCH',
+                body: JSON.stringify({ [key]: value }),
+            });
+        } catch (e) {
+            if (__DEV__) console.warn(`[SocialSlice] updateSetting(${key}) failed, rolling back:`, e?.message);
+            set({ userSettings: { ...userSettings, [key]: previousValue } });
+            throw e;
+        }
+    },
+
+    // POST /sparks/send — I built the backend endpoint (sparks.controller.ts)
+    // earlier but never added the client action that actually calls it, which
+    // is exactly why "Not wired up yet" was showing. Returns { matched, groupId }
+    // straight through so the caller can react to a mutual match.
+    sendSpark: async (targetUserId) => {
+        return fetchAPI('/sparks/send', {
+            method: 'POST',
+            body: JSON.stringify({ targetUserId }),
+        });
+    },
+
+    // POST/DELETE /sparks/photos — both return { sparksPhotos: [...] }, the
+    // full updated array, so the caller can just set state from the response
+    // instead of computing the new array itself (avoids any local/server
+    // drift on the 6-photo cap, which is enforced server-side).
+    addSparkPhoto: async (url) => {
+        return fetchAPI('/sparks/photos', {
+            method: 'POST',
+            body: JSON.stringify({ url }),
+        });
+    },
+
+    removeSparkPhoto: async (url) => {
+        return fetchAPI('/sparks/photos', {
+            method: 'DELETE',
+            body: JSON.stringify({ url }),
+        });
     },
 });
 

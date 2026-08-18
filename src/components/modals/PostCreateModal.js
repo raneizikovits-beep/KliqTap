@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useRef, memo } from 'react';
 import { 
     Modal, View, Text, TextInput, TouchableOpacity, ActivityIndicator, 
-    KeyboardAvoidingView, Platform, StyleSheet, Dimensions, 
+    KeyboardAvoidingView, Platform, StyleSheet, useWindowDimensions, 
     Alert, Image, Animated, PanResponder, ScrollView, Keyboard 
 } from 'react-native';
 import ViewShot from 'react-native-view-shot';
@@ -16,8 +16,6 @@ import Toast from 'react-native-toast-message';
 import * as Data from '../../constants/data';
 import { useAppStore } from '../../store/useAppStore'; 
 import { trackEvent } from '../../utils/analytics'; 
-
-const { width, height: screenHeight } = Dimensions.get('window');
 
 const COLORS = [
     '#ffffff', '#000000', '#FFD700', '#FF4500', '#00FFFF', 
@@ -56,7 +54,14 @@ const PostVideoPreview = memo(({ uri, style }) => {
 });
 
 export function PostCreateModal({ visible, onClose, postToEdit = null, preSelectedImageUri = null, postImageUri = null, imageUri = null }) {
-  
+  // [FIX] Was `const { width, height: screenHeight } = Dimensions.get('window')`
+  // captured once at module load — same rotation/resize bug already fixed in
+  // 6 sibling files (TopicChat, VideoLab, VoiceClip, StoryCreateModal,
+  // PhotoStudio, PostCommentsModal). useWindowDimensions() re-renders this
+  // component on rotation/resize instead of freezing the canvas size at
+  // whatever orientation the app happened to launch in.
+  const { width } = useWindowDimensions();
+
   const { createPost, editPost, userSettings } = useAppStore(state => ({
     createPost: state.createPost,
     editPost: state.editPost,
@@ -325,7 +330,11 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
     <Modal visible={visible} transparent={true} animationType="slide" onRequestClose={onClose}>
       <Wrapper {...wrapperProps}>
         <View style={localStyles.overlay}>
-          <View style={[localStyles.mainContainer, { backgroundColor: isDark ? '#1C1C1E' : '#F9FAFB' }]}>
+          <View style={[
+              localStyles.mainContainer,
+              { backgroundColor: isDark ? '#1C1C1E' : '#F9FAFB' },
+              { width: Platform.OS === 'web' ? Math.min(width * 0.9, 500) : '100%' },
+          ]}>
               
               {!isEditingOverlay && (
                   <View style={[localStyles.headerTop, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderBottomColor: isDark ? '#333' : '#eee' }]}>
@@ -366,7 +375,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                               Platform.OS === 'web' ? (
                                   <video src={localImageUri} style={{ width: '100%', height: '100%', objectFit: 'contain' }} controls playsInline />
                               ) : (
-                                  <View style={localStyles.viewShotContainerVideo}>
+                                  <View style={[localStyles.viewShotContainerVideo, { width, height: width }]}>
                                       <PostVideoPreview uri={localImageUri} style={localStyles.imageCanvas} />
                                   </View>
                               )
@@ -374,7 +383,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                               <ViewShot 
                                   ref={viewShotRef} 
                                   options={{ format: "png", quality: 1.0 }} 
-                                  style={[localStyles.viewShotContainerDynamic, { aspectRatio: imageAspectRatio }, !localImageUri && { backgroundColor: TEXT_ONLY_BACKGROUNDS[canvasBgIndex] }]}
+                                  style={[localStyles.viewShotContainerDynamic, { width, aspectRatio: imageAspectRatio }, !localImageUri && { backgroundColor: TEXT_ONLY_BACKGROUNDS[canvasBgIndex] }]}
                               >
                                   {localImageUri && (
                                       <Image source={{ uri: localImageUri }} style={localStyles.imageCanvas} resizeMode="contain" />
@@ -387,6 +396,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
                                           {...panResponder.panHandlers} 
                                           style={[
                                               localStyles.draggableWrapper,
+                                              { top: width / 3 },
                                               { transform: pan.getTranslateTransform() },
                                               Platform.OS === 'web' && { touchAction: 'none' } 
                                           ]}
@@ -537,7 +547,7 @@ export function PostCreateModal({ visible, onClose, postToEdit = null, preSelect
 
 const localStyles = StyleSheet.create({
     splashContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
-    backdrop: { position: "absolute", top: 0, left: 0, width: width, height: screenHeight, zIndex: 5, backgroundColor: "transparent" },
+    backdrop: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 5, backgroundColor: "transparent" },
     statusPopup: { position: "absolute", bottom: 170, right: 16, padding: 10, borderRadius: 12, zIndex: 11, flexDirection: "row", alignItems: "center", shadowColor: "#000", shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 },
 
     overlay: { 
@@ -551,7 +561,6 @@ const localStyles = StyleSheet.create({
         borderTopRightRadius: 30,
         borderRadius: Platform.OS === 'web' ? 30 : 0,
         maxHeight: '95%',
-        width: Platform.OS === 'web' ? Math.min(width * 0.9, 500) : '100%', 
         alignSelf: 'center',
         shadowColor: '#000', shadowOffset: { width: 0, height: -5 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 10,
         overflow: 'hidden',
@@ -575,16 +584,16 @@ const localStyles = StyleSheet.create({
     
     mediaContainer: { width: '100%', alignItems: 'center', position: 'relative', paddingBottom: 20, zIndex: 2 },
     
-    viewShotContainerDynamic: { width: width, backgroundColor: 'transparent', overflow: 'hidden', justifyContent: 'center' },
+    viewShotContainerDynamic: { backgroundColor: 'transparent', overflow: 'hidden', justifyContent: 'center' },
     
-    viewShotContainerVideo: { width: width, height: width, backgroundColor: 'transparent', overflow: 'hidden', justifyContent: 'center' },
+    viewShotContainerVideo: { backgroundColor: 'transparent', overflow: 'hidden', justifyContent: 'center' },
     
     imageCanvas: { width: '100%', height: '100%' },
     
     editingOverlayDarken: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 10 },
     
     overlayInput: { fontWeight: '900', textAlign: 'center', textShadowColor: 'rgba(0,0,0,0.5)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 3, paddingHorizontal: 15, paddingVertical: 5, borderRadius: 10, overflow: 'hidden', alignSelf: 'center' },
-    draggableWrapper: { position: 'absolute', top: width / 3, alignSelf: 'center', zIndex: 100, elevation: 100, padding: 30, justifyContent: 'center', alignItems: 'center' },
+    draggableWrapper: { position: 'absolute', alignSelf: 'center', zIndex: 100, elevation: 100, padding: 30, justifyContent: 'center', alignItems: 'center' },
     
     removeMediaBtn: { position: 'absolute', top: 15, right: 15, backgroundColor: 'rgba(255,50,50,0.8)', padding: 10, borderRadius: 20, zIndex: 110 },
 

@@ -1,7 +1,17 @@
 // client/src/components/GroupUpdatesBar.js
-// ⭐️ V2.1 — Fix undefined.. bug in onLongPress intent string ⭐️
+// ⭐️ V2.2 — Removed fake DEMO_GROUP_UPDATES from the real story bar ⭐️
 //
-// CHANGES from V2.0:
+// [V2.2 CHANGES — Engineering Audit Fix]:
+//   [FIX CRITICAL] displayUpdates was merging DEMO_GROUP_UPDATES (hardcoded fake
+//                  group names/images from constants/data.js — "AI Developers",
+//                  "Students", etc. with Unsplash stock photos) into the real
+//                  story bar shown to every user in production, alongside their
+//                  actual pulse. Confirmed via pulse.service.js that `pulses` in
+//                  the store is already real data (GET /pulse/feed via
+//                  fetchActivePulses()) — replaced the demo merge with real
+//                  other-users'-pulses mapping. No fallback to demo content.
+//
+// [Previous V2.1]:
 //   [FIX LOW]  onLongPress handler: `item.text?.substring(0, 30) + '...'` produced
 //              the literal string "undefined..." when item.text was null or absent.
 //              Fixed to `item.text ? item.text.substring(0, 30) + '...' : ''`.
@@ -14,7 +24,7 @@
 import React, { memo, useMemo } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Image, StyleSheet } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { brand, DEMO_GROUP_UPDATES } from '../constants/data';
+import { brand, imageFor } from '../constants/data';
 import { styles } from '../constants/styles';
 import { useAppStore } from '../store/useAppStore';
 
@@ -68,7 +78,12 @@ const GroupUpdatesBar = ({ onOpenStory, onOpenProfile, onAddStory }) => {
     }))
   );
 
-  // ⭐️ [FIX-G] Removed DEMO_GROUP_UPDATES from deps (module constant).
+  // [FIX CRITICAL] Was merging DEMO_GROUP_UPDATES (hardcoded fake group names/images
+  // from constants/data.js) into the real story bar shown to every user in production.
+  // `pulses` here is the real, live list from the store (populated via
+  // pulse.service.js's fetchActivePulses() -> GET /pulse/feed) — it already contains
+  // every other user's active pulse, so there is no need for placeholder content.
+  // Root-cause fix: build the bar entirely from real pulses; no demo fallback merge.
   const displayUpdates = useMemo(() => {
     const myUserId = String(user?.id || '');
     const myPulse = pulses.find(p => String(p.author?.id || '') === myUserId);
@@ -83,7 +98,6 @@ const GroupUpdatesBar = ({ onOpenStory, onOpenProfile, onAddStory }) => {
       isLive: false,
     };
 
-    const activePulses = DEMO_GROUP_UPDATES.filter(item => !item.isSelf);
     const updates = [];
 
     if (myPulse) {
@@ -100,11 +114,24 @@ const GroupUpdatesBar = ({ onOpenStory, onOpenProfile, onAddStory }) => {
       updates.push(addUpdateItem);
     }
 
-    activePulses.forEach(item => {
-      if (!updates.find(u => u.id === item.id)) {
-        updates.push(item);
-      }
-    });
+    // Real active pulses from other users — replaces the old DEMO_GROUP_UPDATES merge.
+    // NOTE: `isNew` is left false here — there's no "seen/unseen" tracking field coming
+    // back from the API in what I've reviewed so far. If the backend adds one (e.g.
+    // `pulse.seenByMe`), wire it in here instead of guessing at a highlight ring.
+    pulses
+      .filter(p => String(p.author?.id || '') !== myUserId)
+      .forEach(p => {
+        const authorName = p.author?.name || p.author?.username || 'User';
+        updates.push({
+          id: p.id,
+          name: authorName,
+          img: p.author?.avatarUrl || imageFor(authorName),
+          isSelf: false,
+          isNew: false,
+          isLive: true,
+          text: p.text,
+        });
+      });
 
     return updates;
   }, [pulses, user]);

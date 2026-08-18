@@ -18,6 +18,14 @@
 //   3b. AppRoot not yet mounted (killed-state) → stored in _pendingNav
 //   4. AppRoot.useEffect calls registerNavCallback → bridge drains _pendingNav
 
+// [FIX] Was hardcoding tab strings ('Messages', 'Home', 'Explore', 'Profile',
+// 'Alerts', 'BotStudio') below — MainNavigator.js exports VALID_TABS
+// specifically "so callers don't hardcode magic strings" (its own comment),
+// but this caller, the one other file in the app that dispatches tab names,
+// did exactly that. Importing MainNavigator only for a constant does not
+// create a cycle — MainNavigator never imports this file.
+import { VALID_TABS } from './MainNavigator';
+
 let _navCallback = null;
 let _pendingNav  = null;
 
@@ -42,6 +50,13 @@ export function registerNavCallback(callback) {
 /** AppRoot calls this in its useEffect cleanup (unmount / logout). */
 export function unregisterNavCallback() {
   _navCallback = null;
+  // [FIX] Was not clearing _pendingNav here. A notification arriving in the
+  // gap between logout (unregister) and the next login (register) would set
+  // _pendingNav, then fire on the NEXT session's first registerNavCallback —
+  // navigating a different login session to a destination meant for the
+  // previous one. Clearing it here scopes any pending nav to the session
+  // that's actually still running.
+  _pendingNav = null;
 }
 
 // ── Dispatch (called by notificationSetup.js) ──────────────────────────────
@@ -84,7 +99,7 @@ function _buildNav(data) {
   switch (type) {
     case 'MESSAGE':
       return {
-        tab: 'Messages',
+        tab: VALID_TABS.MESSAGES,
         chatId: chatId || entityId || null,
       };
 
@@ -92,29 +107,29 @@ function _buildNav(data) {
     case 'COMMENT':
     case 'MENTION':
       return {
-        tab: 'Home',
+        tab: VALID_TABS.HOME,
         postId: postId || entityId || null,
       };
 
     case 'NEW_POST':
-      return { tab: 'Explore' };
+      return { tab: VALID_TABS.EXPLORE };
 
     case 'FOLLOW':
       return {
-        tab: 'Profile',
+        tab: VALID_TABS.PROFILE,
         actorId: actorId || null,
       };
 
     case 'INVITE':
     case 'GROUP_REQUEST':
       // Land on Alerts so the user sees the accept / decline card.
-      return { tab: 'Alerts' };
+      return { tab: VALID_TABS.ALERTS };
 
     case 'AI_INSIGHT':
-      return { tab: 'BotStudio' };
+      return { tab: VALID_TABS.BOT_STUDIO };
 
     case 'SYSTEM_ALERT':
-      return { tab: 'Alerts' };
+      return { tab: VALID_TABS.ALERTS };
 
     // INCOMING_CALL is handled directly by triggerIncomingCallModal in
     // notificationSetup.js (Zustand setState — no tab switch needed).

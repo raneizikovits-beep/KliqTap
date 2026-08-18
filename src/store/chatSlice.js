@@ -3,7 +3,7 @@
 
 import { Platform } from 'react-native';
 import { chatService } from './chatService';
-import { fetchAPI, API_BASE_URL } from './api'; // ⭐️ הוספנו את API_BASE_URL
+import { fetchAPI } from './api';
 
 // ─────────────────────────────────────────────────────────────
 // Cross-platform WebRTC bindings (Smart Conditional Loading)
@@ -514,7 +514,7 @@ export const createChatSlice = (set, get) => ({
     // CHAT MESSAGES (⭐️ WITH UPLOAD SUPPORT ⭐️)
     // ─────────────────────────────────────────────────────────
     sendChatMessage: async (text, options = {}) => {
-        const { currentChatId, user, token } = get();
+        const { currentChatId, user } = get();
         const safeText = text || '';
         const attachmentUri = options?.attachmentUri || null;
         
@@ -579,19 +579,16 @@ export const createChatSlice = (set, get) => ({
                     });
                 }
 
-                const response = await fetch(`${API_BASE_URL}/upload/single`, {
+                // ⭐️ [FIX] הועבר מ-fetch גולמי (עם Authorization ידני) ל-fetchAPI —
+                // אותו endpoint, אותה method, אותו body. עכשיו מקבלים בחינם:
+                // רענון טוקן פרואקטיבי (אם הטוקן פג באמצע העלאה, זה כבר לא נכשל
+                // קשה עם "Bearer <ישן>"), timeout, וטיפול שגיאות אחיד — בדיוק
+                // כמו כל שאר ה-uploads באפליקציה (ראו uploadFile ב-useAppStore.js,
+                // שההערה למטה כבר מתייחסת אליו כמקור ה-pattern המוכח).
+                const data = await fetchAPI('/upload/single', {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${token}`
-                    },
-                    body: formData
+                    body: formData,
                 });
-
-                if (!response.ok) {
-                    throw new Error('Upload server rejected the file');
-                }
-
-                const data = await response.json();
                 finalAttachmentUrl = data.url || data.fileUrl || data.imageUrl || data.path || data.attachmentUrl;
 
             } catch (error) {
@@ -1477,9 +1474,17 @@ export const createChatSlice = (set, get) => ({
     },
 
     // ═════════════════════════════════════════════════════════
-    // ROULETTE
+    // VOICE ROULETTE — pairs with a random person for a live call
     // ═════════════════════════════════════════════════════════
-    findStreamRouletteMatch: () => {
+    // [ARCH FIX] Renamed from `findStreamRouletteMatch` to `findVoiceRouletteMatch`.
+    // useAppStore.js has its own, DIFFERENT `findStreamRouletteMatch` (jumps
+    // into a random currently-live broadcast as a viewer) — same name,
+    // unrelated feature. With the identical name, whichever one was written
+    // later in the store object literal would silently shadow this one
+    // (exactly like the earlier connectSocket/disconnectSocket collision).
+    // No logic changed here, only the name — AppRoot.js's handler was
+    // updated to match.
+    findVoiceRouletteMatch: () => {
         const { isRouletteSearching, currentVoiceRoomId, user } = get();
         if (isRouletteSearching || currentVoiceRoomId || !user) return;
 

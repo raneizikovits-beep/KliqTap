@@ -405,7 +405,7 @@ const CommentRow = React.memo(({ comment, currentUserId, isDark, onEdit, onDelet
 // ═══════════════════════════════════════════════════════════════════════════════
 //  MAIN MODAL
 // ═══════════════════════════════════════════════════════════════════════════════
-export function PostCommentsModal({ postId, apiPostId, visible, onClose }) {
+export function PostCommentsModal({ postId, apiPostId, visible, onClose, setProfilePeek }) {
   // effectiveApiId: the real Post ID to use for server calls.
   // Falls back to postId when apiPostId is not provided (e.g. non-pulse posts).
   const effectiveApiId = apiPostId || postId;
@@ -418,7 +418,6 @@ export function PostCommentsModal({ postId, apiPostId, visible, onClose }) {
     deleteComment,
     editComment,
     toggleCommentLike, // 👈 הפונקציה החדשה מהסטור
-    setProfilePeekUser,
     userSettings,
     fetchPosts,
     fetchActivePulses,
@@ -431,7 +430,6 @@ export function PostCommentsModal({ postId, apiPostId, visible, onClose }) {
     deleteComment:      state.deleteComment,
     editComment:        state.editComment,
     toggleCommentLike:  state.toggleCommentLike, // 👈 מיפוי
-    setProfilePeekUser: state.setProfilePeekUser,
     userSettings:       state.userSettings,
     fetchPosts:         state.fetchPosts,
     fetchActivePulses:  state.fetchActivePulses,
@@ -990,15 +988,20 @@ export function PostCommentsModal({ postId, apiPostId, visible, onClose }) {
   const handleUserPress = useCallback((comment) => {
     if (!comment?.userId) return;
     setActiveReactionRowId(null);
-    
+
+    // [CORRECTION] Was setSecondSheet({source:'Profile', userId}) — based on a
+    // comment claiming that's "the pattern ExploreScreen/ProfileScreen use."
+    // Having now read the full SecondSheet router in SheetModals.js, there is
+    // NO case for sheet.source === 'Profile' — that call went nowhere.
+    // setProfilePeek({userId}) is the mechanism actually wired live (used 4x
+    // in SheetModals.js's own navigation handlers), feeding ProfilePeekModal
+    // directly.
     setTimeout(() => {
-      setProfilePeekUser({ 
-        id: comment.userId, 
-        name: comment.username || 'User', 
-        avatarUrl: comment.avatar || comment.avatarUrl 
-      });
+      if (setProfilePeek) {
+        setProfilePeek({ userId: comment.userId });
+      }
     }, 200);
-  }, [setProfilePeekUser]);
+  }, [setProfilePeek]);
 
   // ✅ ה-Hook הזה זז למעלה, לפני ה-return null
   const handleReportComment = useCallback((comment) => {

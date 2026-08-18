@@ -1531,6 +1531,7 @@ export default function ProfileScreen({ setSecondSheet, openChat, sheet, route }
         visible={!!likesPostId}
         onClose={() => setLikesPostId(null)}
         isDark={isDark}
+        setSecondSheet={setSecondSheet}
       />
 
       <ImageViewerModal uri={viewImage} onClose={() => setViewImage(null)} />

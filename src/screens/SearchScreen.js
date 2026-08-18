@@ -34,6 +34,7 @@ import { styles as globalStyles } from '../constants/styles';
 import * as Data from '../constants/data';
 import { useAppStore } from '../store/useAppStore';
 import { trackEvent } from '../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { BottomAdBanner } from '../components/BottomAdBanner';
 
 // ---------------------------------------------------------------------------
 // Constants — defined outside component to avoid re-creation on every render

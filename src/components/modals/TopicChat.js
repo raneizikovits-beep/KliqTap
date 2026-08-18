@@ -1,41 +1,4 @@
-/**
- * TopicChat.js — KLIQ 2026 Edition  ·  v2.0
- *
- * Changes in v2.0:
- * ─────────────────────────────────────────────────────────────────────────
- * [BUG FIX] scoreBarFillA had `transform: [{ scaleX: scoreAnimA }]`.
- *   A scaleX transform on a percentage-width element scales from the
- *   element's center — at scale > 1 it overflows into Team B's zone; at
- *   scale < 1 it shrinks away from the left edge. On a tug-of-war bar
- *   this looks completely wrong. The score pulse animation now lives on
- *   the score label texts instead, where a brief scale-up pop is natural.
- *
- * [BUG FIX] Same issue for scoreBarFillB — it was not animated but used
- *   the same problematic pattern. Cleaned up to be a pure percentage-width
- *   View; the track background colour represents Team B's share passively.
- *
- * [IMPROVEMENT] Score label Animated.Text — each team's message-count
- *   label now pops with a brief scale animation when a new message
- *   arrives, giving satisfying real-time feedback without the bar glitch.
- *
- * Retained from v1.1:
- * ─────────────────────────────────────────────────────────────────────────
- * [BUG]   global.socket anti-pattern removed; socket via prop or Zustand store.
- * [BUG]   Socket listeners use off() before on() to prevent accumulation.
- * [BUG]   Auto-scroll uses requestAnimationFrame via messages.length effect.
- * [BUG]   Hype emoji spawns at random horizontal position (not fixed right: 30).
- * [BUG]   useWindowDimensions() replaces static Dimensions.get().
- * [BUG]   Keyboard events use correct platform event names (keyboardWillShow on iOS).
- * [UX]    Team score bar, timestamps on messages, connection status badge.
- * [UX]    Team picker overlay, coloured message bubbles, send on Enter.
- * [DESIGN] Dark gaming aesthetic, floating hype emojis, neon team colours.
- * ─────────────────────────────────────────────────────────────────────────
- *
- * Note: TopicChat is a real-time debate chat — it "publishes" via socket
- * messages, not media files. No Feed/Pulse picker is needed here.
- * A "Post debate recap to Feed" feature is a planned roadmap item.
- * ─────────────────────────────────────────────────────────────────────────
- */
+// TopicChat.js — Production v5.1 (Hermes Text-Node Strict Fix)
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
@@ -52,13 +15,11 @@ const TEAMS = {
     B: { id: 'B', label: 'SKEPTICS',  color: '#FF006E', icon: 'skull',   side: 'right' },
 };
 
-// ─────────────────────────────────────────────────────────────────────────
 export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
     const trend = sheet?.trend || '#TrendingDebate';
 
     const { height: SCREEN_HEIGHT } = useWindowDimensions();
 
-    // ── State ──────────────────────────────────────────────────────────────
     const [message,        setMessage]        = useState('');
     const [keyboardHeight, setKeyboardHeight] = useState(0);
     const [floatingHypes,  setFloatingHypes]  = useState([]);
@@ -67,19 +28,14 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
     const [scores,         setScores]         = useState({ A: 0, B: 0 });
     const [connected,      setConnected]      = useState(false);
 
-    // Socket: prop → Zustand store → null
     const storeSocket  = useAppStore(s => s.socket ?? s.socketInstance ?? null);
     const activeSocket = propSocket ?? storeSocket;
 
     const scrollViewRef = useRef(null);
 
-    // [FIX] Pulse animations live on the score TEXT labels, not the bar fill.
-    // Animating a percentage-width fill with scaleX causes it to expand from
-    // centre and overflow/underflow the bar bounds — visually broken.
     const scoreAnimA = useRef(new Animated.Value(1)).current;
     const scoreAnimB = useRef(new Animated.Value(1)).current;
 
-    // ── Auto-scroll ────────────────────────────────────────────────────────
     useEffect(() => {
         if (messages.length > 0) {
             requestAnimationFrame(() => {
@@ -88,7 +44,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
         }
     }, [messages.length]);
 
-    // ── Socket ─────────────────────────────────────────────────────────────
     useEffect(() => {
         if (!activeSocket) {
             setConnected(false);
@@ -136,7 +91,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
         };
     }, [trend, activeSocket]);
 
-    // ── Keyboard ───────────────────────────────────────────────────────────
     useEffect(() => {
         const showEv = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
         const hideEv = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
@@ -148,10 +102,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
         };
     }, []);
 
-    // ── Helpers ────────────────────────────────────────────────────────────
-
-    // [FIX] pulseScore now animates the score TEXT, not the fill bar.
-    // A scale pop on a label is semantically correct and visually clean.
     const pulseScore = useCallback((team) => {
         const anim = team === 'A' ? scoreAnimA : scoreAnimB;
         Animated.sequence([
@@ -210,12 +160,10 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
     const totalMessages = scores.A + scores.B;
     const scorePercA    = totalMessages > 0 ? (scores.A / totalMessages) * 100 : 50;
 
-    // ── Render ─────────────────────────────────────────────────────────────
     return (
         <View style={[styles.container, { height: dynamicHeight }]}>
             <SafeAreaView style={{ flex: 1 }}>
 
-                {/* Connection status */}
                 <View style={[styles.contextBar, connected && styles.contextBarConnected]}>
                     <View style={[styles.connDot, connected && styles.connDotLive]} />
                     <Text style={styles.contextText}>
@@ -223,7 +171,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                     </Text>
                 </View>
 
-                {/* Header */}
                 <View style={styles.header}>
                     <TouchableOpacity
                         onPress={onClose}
@@ -259,13 +206,9 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                     </TouchableOpacity>
                 </View>
 
-                {/* Score bar */}
                 {totalMessages > 0 && (
                     <View style={styles.scoreBar}>
-                        {/* Track background = Team B colour; fill = Team A colour */}
                         <View style={styles.scoreBarTrack}>
-                            {/* [FIX] Pure percentage width — no scaleX transform.
-                                scaleX on a % element scales from center and overflows. */}
                             <View
                                 style={[
                                     styles.scoreBarFillA,
@@ -274,14 +217,13 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                             />
                         </View>
                         <View style={styles.scoreLabels}>
-                            {/* [FIX] Scale animation applied to the LABEL text, not the bar */}
                             <Animated.Text
                                 style={[
                                     styles.scoreLabel,
                                     { color: TEAMS.A.color, transform: [{ scale: scoreAnimA }] },
                                 ]}
                             >
-                                {TEAMS.A.label} {scores.A}
+                                {`${TEAMS.A.label} ${scores.A}`}
                             </Animated.Text>
                             <Animated.Text
                                 style={[
@@ -289,13 +231,12 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                                     { color: TEAMS.B.color, transform: [{ scale: scoreAnimB }] },
                                 ]}
                             >
-                                {scores.B} {TEAMS.B.label}
+                                {`${scores.B} ${TEAMS.B.label}`}
                             </Animated.Text>
                         </View>
                     </View>
                 )}
 
-                {/* Team picker */}
                 {!selectedTeam && (
                     <View style={styles.battleOverlay}>
                         <Text style={styles.battleTitle}>CHOOSE YOUR SIDE</Text>
@@ -318,7 +259,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                     </View>
                 )}
 
-                {/* Chat stream */}
                 <View style={styles.chatAreaContainer}>
                     <ScrollView
                         ref={scrollViewRef}
@@ -337,7 +277,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                         ))}
                     </ScrollView>
 
-                    {/* Hype overlay */}
                     <View style={styles.hypeOverlay} pointerEvents="none">
                         {floatingHypes.map(hype => (
                             <HypeAnimation key={hype.id} emoji={hype.emoji} left={hype.left} />
@@ -345,7 +284,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
                     </View>
                 </View>
 
-                {/* Input bar */}
                 <View style={[styles.inputContainer, { paddingBottom: keyboardHeight > 0 ? 10 : 20 }]}>
                     <View style={styles.inputWrap}>
                         <TextInput
@@ -384,7 +322,6 @@ export const TopicChat = ({ sheet, onClose, isDark, socket: propSocket }) => {
     );
 };
 
-// ── Message bubble ──────────────────────────────────────────────────────────
 const MessageBubble = React.memo(({ msg }) => {
     const timeStr = msg.timestamp
         ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -424,7 +361,6 @@ const bubbleStyles = StyleSheet.create({
     time: { fontSize: 10, color: '#555', marginTop: 3, paddingHorizontal: 4 },
 });
 
-// ── Hype animation ──────────────────────────────────────────────────────────
 const HypeAnimation = ({ emoji, left }) => {
     const floatAnim = useRef(new Animated.Value(0)).current;
     const fadeAnim  = useRef(new Animated.Value(1)).current;
@@ -450,7 +386,6 @@ const HypeAnimation = ({ emoji, left }) => {
     );
 };
 
-// ── Styles ─────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
     container: {
         width: '100%',
@@ -460,8 +395,6 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderColor: '#1F1F22',
     },
-
-    // Connection bar
     contextBar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -473,8 +406,6 @@ const styles = StyleSheet.create({
     connDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#444' },
     connDotLive: { backgroundColor: '#00F5D4' },
     contextText: { color: '#555', fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
-
-    // Header
     header: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -496,29 +427,21 @@ const styles = StyleSheet.create({
         borderRadius: 10, borderWidth: 1,
     },
     teamIndicatorText: { fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
-
-    // Score bar — [FIX] no transform on the fill; label text gets the pulse
     scoreBar: { paddingHorizontal: 16, paddingVertical: 8, backgroundColor: '#080808' },
     scoreBarTrack: {
         height: 4,
-        backgroundColor: '#FF006E', // Team B's colour fills the track
+        backgroundColor: '#FF006E',
         borderRadius: 2,
         overflow: 'hidden',
         marginBottom: 6,
     },
     scoreBarFillA: {
-        // [FIX] No transform here. scaleX on a %-width element scales from
-        // center — causing overflow into Team B's zone at scale > 1.
-        // The bar is purely driven by percentage width (scorePercA).
         height: '100%',
-        backgroundColor: '#00F5D4', // Team A covers from left
+        backgroundColor: '#00F5D4',
         borderRadius: 2,
     },
     scoreLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-    // [FIX] Scale animation is on these Animated.Text labels (see pulseScore)
     scoreLabel: { fontSize: 9, fontWeight: '900', letterSpacing: 1 },
-
-    // Battle picker
     battleOverlay: {
         padding: 18, alignItems: 'center',
         backgroundColor: '#0A0A0C',
@@ -532,21 +455,15 @@ const styles = StyleSheet.create({
         gap: 8,
     },
     teamLabel: { fontWeight: '900', fontSize: 11, color: '#000', letterSpacing: 1 },
-
-    // Chat
     chatAreaContainer: { flex: 1, position: 'relative' },
     chatArea: { flex: 1 },
     emptyText: { color: '#333', textAlign: 'center', marginTop: 44, fontWeight: '700', fontSize: 13 },
-
-    // Hype
     hypeOverlay: {
         ...StyleSheet.absoluteFillObject,
         justifyContent: 'flex-end',
         paddingBottom: 20,
     },
     floatingEmoji: { fontSize: 30, position: 'absolute', bottom: 0 },
-
-    // Input
     inputContainer: {
         flexDirection: 'row',
         alignItems: 'center',

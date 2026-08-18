@@ -220,6 +220,14 @@ export function StoryModal({ item, onClose }) {
     
     const [currentIndex, setCurrentIndex] = useState(0);
     const animProgress = useRef(new Animated.Value(0)).current;
+    // [FIX] Previously the progress effect called animProgress.setValue(0)
+    // on every run, including when isPaused simply flipped back to false
+    // (e.g. blurring the reply input, or closing the Vibes picker). That
+    // silently restarted the 5s countdown from zero every time the user
+    // paused and resumed the same story. These refs let the effect tell
+    // "same story, resuming" apart from "new story, start fresh".
+    const progressValueRef = useRef(0);
+    const activeStoryKeyRef = useRef(null);
 
     // UX FIX: Tracking input focus to pause story
     const [isInputFocused, setIsInputFocused] = useState(false);
@@ -257,20 +265,34 @@ export function StoryModal({ item, onClose }) {
         const isVideo = imageSrc.toLowerCase().match(/\.(mp4|mov|webm)$/i);
         
         if (isVideo) return; // Video manages its own progress updates via StoryVideo now
+
+        const storyKey = currentPulse.id ?? imageSrc;
+        const isNewStory = activeStoryKeyRef.current !== storyKey;
+        activeStoryKeyRef.current = storyKey;
         
         if (isPaused) {
-            animProgress.stopAnimation();
+            // [FIX] Remember the current fraction instead of just stopping,
+            // so resuming can continue from here rather than from zero.
+            animProgress.stopAnimation((value) => { progressValueRef.current = value; });
             return;
         }
 
-        animProgress.setValue(0);
+        if (isNewStory) {
+            progressValueRef.current = 0;
+            animProgress.setValue(0);
+        }
+
+        const remainingMs = Math.max(0, 5000 * (1 - progressValueRef.current));
         
         Animated.timing(animProgress, {
             toValue: 1,
-            duration: 5000, 
+            duration: remainingMs,
             useNativeDriver: false
         }).start(({ finished }) => {
-            if (finished && !isPaused) handleNext();
+            if (finished) {
+                progressValueRef.current = 1;
+                if (!isPaused) handleNext();
+            }
         });
     }, [currentIndex, currentPulse, isPaused]);
 
@@ -286,6 +308,7 @@ export function StoryModal({ item, onClose }) {
         if (currentIndex > 0) {
             setCurrentIndex(currentIndex - 1);
         } else {
+            progressValueRef.current = 0;
             animProgress.setValue(0);
         }
     };
@@ -424,6 +447,7 @@ export function StoryModal({ item, onClose }) {
                 {imageSrc ? (
                     isVideo ? (
                         <StoryVideo
+                            key={currentPulse.id ?? imageSrc}
                             uri={imageSrc}
                             isPaused={isPaused}
                             animProgress={animProgress}

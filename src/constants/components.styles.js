@@ -663,13 +663,12 @@ export const componentsStyles = StyleSheet.create({
     includeFontPadding: false, 
   },
 
-  overlay: { 
-    flex: 1, 
-    backgroundColor: "rgba(0,0,0,0.35)", 
-    alignItems: "center", 
-    justifyContent: "center", 
-    padding: 16 
-  },
+  // [FIX] `overlay` used to be defined here too, silently shadowed by the
+  // literal `overlay: {...}` declared after the `...componentsStyles` spread
+  // in styles.js (JS object literals: last key wins). styles.js's own
+  // comment already claimed this key was removed from here — it wasn't,
+  // until now. Removing it for real so a future reordering of that spread
+  // can't resurrect the two-different-overlay-values collision.
   cardModal: { 
     width: "92%", 
     backgroundColor: "#fff", 

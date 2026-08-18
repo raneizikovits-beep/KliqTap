@@ -46,6 +46,7 @@ import {
   Linking,
   useWindowDimensions,
   Modal,
+  Alert,
 } from 'react-native';
 
 import { LinearGradient } from 'expo-linear-gradient';
@@ -61,6 +62,7 @@ import LiveDiscoveryScreen from './LiveDiscoveryScreen'; // ⭐️ הוספנו 
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import ScrollToTopFab from '../components/ScrollToTopFab';
 import { trackEvent } from '../utils/analytics'; // 
+import { BottomAdBanner } from '../components/BottomAdBanner';
 // ─── Optional native modules (safe fallbacks if not installed) ────────────────
 
 let Haptics;
@@ -1253,7 +1255,7 @@ export default function HomeScreen({ setSecondSheet }) {
     fetchExploreData,
     userSettings,
     findStreamRouletteMatch,
-    isRouletteSearching,
+    isStreamRouletteSearching,
     // Optional fields — backend can ship these incrementally; UI degrades safely.
     userStreak = 0,
     forYouFeed = [],
@@ -1505,14 +1507,36 @@ export default function HomeScreen({ setSecondSheet }) {
     });
   }, [setSecondSheet, isDark, withDebounce]);
 
-  const handleRoulette = useCallback(() => {
+  // [FIX] Was calling findStreamRouletteMatch?.() and discarding the result —
+  // the exact same bug already found and fixed in AppRoot.js's SpeedDial
+  // button. findStreamRouletteMatch returns the matched live_zones row (or
+  // null if nobody is live); this now actually opens it, using the same
+  // setSecondSheet({source:'LiveRoom', ...}) pattern already proven by
+  // handleLivePress and LiveDiscoveryScreen's onSelectZone just above/below.
+  // Also fixed the disabled-state flag: this button drives the STREAM
+  // roulette (jump into a random broadcast), so it needs
+  // isStreamRouletteSearching — isRouletteSearching belongs to the unrelated
+  // person-to-person call roulette in chatSlice.js.
+  const handleRoulette = useCallback(async () => {
     trackEvent('roulette_clicked', { userId: user?.id }); // 👈 הדיווח לפיירבייס
 
-    withDebounce(() => {
-      haptic('heavy');
-      findStreamRouletteMatch?.();
-    });
-  }, [findStreamRouletteMatch, withDebounce, user?.id]); // 👈 הוספנו את user?.id למערך כדי למנוע שגיאות
+    if (isHandlingPress.current) return;
+    isHandlingPress.current = true;
+    haptic('heavy');
+    try {
+      const match = await findStreamRouletteMatch?.();
+      if (match) {
+        setSecondSheet?.({ source: 'LiveRoom', roomId: match.id, roomName: match.name, zone: match, isDark });
+      } else {
+        Alert.alert("No one's live right now", 'Try again in a moment, or go live yourself!');
+      }
+    } catch (e) {
+      if (__DEV__) console.error('[HomeScreen] findStreamRouletteMatch error:', e);
+      Alert.alert("Couldn't find a live stream", 'Please try again.');
+    } finally {
+      setTimeout(() => { isHandlingPress.current = false; }, 500);
+    }
+  }, [findStreamRouletteMatch, user?.id, setSecondSheet, isDark]);
 
   // Streak & Challenge → open Pulse Create (real, existing sheet)
   const handleStreakPress = useCallback(() => {
@@ -1839,23 +1863,23 @@ export default function HomeScreen({ setSecondSheet }) {
               <Animated.View style={{ transform: [{ scale: pulseBtnAnim }] }}>
                 <TouchableOpacity
                   onPress={handleRoulette}
-                  disabled={isRouletteSearching}
+                  disabled={isStreamRouletteSearching}
                   style={[
                     localStyles.rouletteBtn,
-                    { backgroundColor: isRouletteSearching ? Data.brand.soft : (isDark ? '#0A0A0A' : '#000') },
+                    { backgroundColor: isStreamRouletteSearching ? Data.brand.soft : (isDark ? '#0A0A0A' : '#000') },
                   ]}
                   activeOpacity={0.9}
                   accessibilityRole="button"
                   accessibilityLabel="Start Vibe Roulette"
                 >
                   <View style={localStyles.rouletteGlow}>
-                    <Ionicons name={isRouletteSearching ? 'hourglass-outline' : 'shuffle'} size={28} color="#FFF" />
+                    <Ionicons name={isStreamRouletteSearching ? 'hourglass-outline' : 'shuffle'} size={28} color="#FFF" />
                   </View>
                   <View style={{ marginLeft: 15, flex: 1 }}>
                     <Text style={localStyles.rouletteTitle}>
-                      {isRouletteSearching ? 'SEARCHING VIBES...' : 'VIBE ROULETTE'}
+                      {isStreamRouletteSearching ? 'SEARCHING VIBES...' : 'VIBE ROULETTE'}
                     </Text>
-                    <Text style={localStyles.rouletteSub}>{isRouletteSearching ? 'Scanning the network for a match…' : 'Tap to get matched with a live vibe'}</Text>
+                    <Text style={localStyles.rouletteSub}>{isStreamRouletteSearching ? 'Scanning the network for a match…' : 'Tap to get matched with a live vibe'}</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={24} color="rgba(255,255,255,0.5)" />
                 </TouchableOpacity>

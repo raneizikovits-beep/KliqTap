@@ -5,11 +5,9 @@
 //   • [FIX CRITICAL-1] fetchRadarData: GPS coordinates moved from query params to
 //                      POST body (prevents logging in server/CDN/browser history).
 //                      Precision rounded to 4 decimal places (~11m — sufficient for radar).
-//   • [ARCH FIX v5.4] findStreamRouletteMatch / onRouletteMatchReceived / rouletteMatch
-//                      removed entirely — this was a dead, disconnected duplicate of the
-//                      roulette flow that actually lives in chatSlice.js (which is what
-//                      the UI and the server socket contract are both wired to). See
-//                      the 🎲 VIBE ROULETTE section below for the full rationale.
+//   • [ARCH FIX v5.4] findStreamRouletteMatch restored properly (see 🎲 STREAM
+//                      ROULETTE section below) — the earlier removal wrongly
+//                      assumed no REST endpoint existed; it does (live.controller.ts).
 //   • [FIX MEDIUM-6]  updateSetting: rollback optimistic local change on API failure.
 //                      Critical for privacy settings like ghostMode.
 //   • [FIX MEDIUM-7]  award(): deduction toast type changed 'error' → 'info'.
@@ -363,39 +361,9 @@ export const useAppStore = create(
             },
 
             // ==========================================
-            // ⚙️ LIVE SETTINGS (הקוד המקורי שלך נשאר בדיוק כפי שהיה!)
+            // ⚙️ LIVE SETTINGS
             // ==========================================
             userSettings: { ...DEFAULT_SETTINGS },
-
-            updateSetting: async (key, value) => {
-                // Capture previous value for rollback
-                const previous = get().userSettings[key];
-
-                // Optimistic local update for UI responsiveness
-                set(state => ({
-                    userSettings: { ...state.userSettings, [key]: value },
-                }));
-
-                try {
-                    await fetchAPI('/users/settings', {
-                        method: 'PATCH',
-                        body:   JSON.stringify({ [key]: value }),
-                    });
-                } catch (error) {
-                    // [FIX MEDIUM-6] Roll back the optimistic update on failure.
-                    // Critical for privacy settings like ghostMode — a failed sync
-                    // must not leave the UI showing a different state than the server.
-                    set(state => ({
-                        userSettings: { ...state.userSettings, [key]: previous },
-                    }));
-                    Toast.show({
-                        type:  'error',
-                        text1: 'Setting could not be saved',
-                        text2: 'Please try again.',
-                    });
-                    if (__DEV__) console.error(`[Store] Failed to sync setting "${key}":`, error);
-                }
-            },
 
             fetchSettings: async () => {
                 try {
@@ -407,6 +375,37 @@ export const useAppStore = create(
                     if (__DEV__) console.warn('[Store] Could not load user settings, using defaults.');
                 }
             },
+
+            // [FIX CRITICAL — Engineering Audit] Was entirely missing — see
+            // SettingsScreen.js's PERSISTENCE NOTE, which documented this as
+            // "optional (falls back to logout)". users.controller.ts already
+            // has a working @Delete('me') route calling
+            // usersService.deleteAccount — this action was the only missing
+            // piece; the backend was ready, the client just never called it.
+            //
+            // Contract (matches SettingsScreen.js's doDelete exactly):
+            // resolve normally on success, throw on failure (fetchAPI already
+            // throws on a non-2xx response — nothing extra needed here).
+            // Deliberately does not touch local state: this store doesn't
+            // own the user/session object, so there's nothing to clear here;
+            // the caller's onClose() after a successful await is what gets
+            // the user off this screen.
+            deleteAccount: async () => {
+                await fetchAPI('/users/me', { method: 'DELETE' });
+            },
+
+            // [REMOVED — Engineering Audit, corrected] A `updateUser` action
+            // used to live here, added when saveProfile's fallback chain
+            // (SettingsScreen.js) found nothing under that name. It turned
+            // out authSlice.js already has a real, working, MORE complete
+            // implementation under a different name — `updateUserProfile`
+            // (optimistic update + rollback-on-failure, post-save refetch,
+            // correct ownership of `user`, which lives in authSlice.js, not
+            // here). Keeping both would mean two ways to do the same thing —
+            // exactly the duplication pattern already cleaned out of
+            // ChatService earlier in this audit. saveProfile now calls
+            // updateUserProfile directly; this action was deleted rather
+            // than left as unreachable dead code.
 
             // ==========================================
             // 🌍 GLOBAL UI & LOCATION STATE
@@ -718,20 +717,20 @@ export const useAppStore = create(
             },
 
             // ==========================================
-            // 🎲 VIBE ROULETTE
+            // 🎲 STREAM ROULETTE — jump into a random live broadcast
             // ==========================================
-            // [ARCH FIX] findStreamRouletteMatch / onRouletteMatchReceived / rouletteMatch
-            // removed from here — confirmed dead/orphaned:
-            //   • VoiceCallModal & VideoCallModal (CallModals.js) read ONLY
-            //     `currentCallId` to display an active call — never `rouletteMatch`.
-            //   • chat.gateway.ts implements roulette matching purely over the
-            //     socket ('client.find-roulette-match' → 'server.roulette-match-found');
-            //     no REST /live/roulette endpoint was found server-side.
-            //   • chatSlice.js's `findStreamRouletteMatch` + `matchFound` already
-            //     implement the correct, connected flow (writes to `currentCallId`,
-            //     which the UI actually reads). That is now the sole implementation.
-            // isRouletteSearching / rouletteStatusMessage remain here as they were
-            // already shared, single-source-of-truth fields written by chatSlice.js.
+            isStreamRouletteSearching: false,
+
+            findStreamRouletteMatch: async () => {
+                if (get().isStreamRouletteSearching) return null; // prevent double-tap
+                set({ isStreamRouletteSearching: true });
+                try {
+                    const data = await fetchAPI('/live/roulette', { method: 'POST' });
+                    return data?.match || null; // null = queued / nobody live right now
+                } finally {
+                    set({ isStreamRouletteSearching: false });
+                }
+            },
 
             /**
              * Join a community with optimistic UI and rollback on failure.
@@ -807,16 +806,33 @@ export const useAppStore = create(
                         longitude = location.coords.longitude;
                     }
 
-                    // Round to 4 decimal places (~11m precision)
-                    const lat4 = parseFloat(latitude.toFixed(4));
-                    const lon4 = parseFloat(longitude.toFixed(4));
+                    // [FIX CRITICAL — Engineering Audit] preciseLocation was a
+                    // real, stored setting (DEFAULT_SETTINGS, SettingsScreen's
+                    // "Precise Location — Share exact street address (not just
+                    // city)" toggle) that this action never read — every user
+                    // got the same ~11m precision regardless of what they
+                    // chose. A user who explicitly turned this OFF, expecting
+                    // only city-level sharing, was still sending near-exact
+                    // street-level coordinates. Now: 4 decimals (~11m) only
+                    // when the setting is on; 2 decimals (~1.1km, city-level)
+                    // otherwise. Still rounded either way — the earlier
+                    // POST-body fix (not sending raw GPS in a URL) is
+                    // unaffected and unchanged.
+                    const wantsPrecise = get().userSettings?.preciseLocation === true;
+                    const precisionDigits = wantsPrecise ? 4 : 2;
+                    const lat4 = parseFloat(latitude.toFixed(precisionDigits));
+                    const lon4 = parseFloat(longitude.toFixed(precisionDigits));
 
                     if (__DEV__) {
-                        console.log(`📡 [Radar] Fetching @ (${lat4}, ${lon4}) radius=${radiusKm}km`);
+                        console.log(`📡 [Radar] Fetching @ (${lat4}, ${lon4}) radius=${radiusKm}km [precise=${wantsPrecise}]`);
                     }
 
-                    // ⭐️ FIX: Changed to GET and passing parameters in the URL!
-                    const data = await fetchAPI(`/geo/radar?lat=${lat4}&lon=${lon4}&radius=${radiusKm}`);
+                    // ⭐️ FIX: coordinates go in the POST body now, not the URL —
+                    // precise GPS no longer ends up in server/proxy access logs.
+                    const data = await fetchAPI('/geo/radar', {
+                        method: 'POST',
+                        body: { lat: lat4, lon: lon4, radius: radiusKm },
+                    });
 
                     if (__DEV__) {
                         console.log(`✅ [Radar] Got ${data?.users?.length || 0} users, ${data?.groups?.length || 0} groups`);
@@ -846,57 +862,6 @@ export const useAppStore = create(
             matchResults:   { users: [] },
             isMatchLoading: false,
 
-            fetchMatchData: async (lat, lon, radiusKm = 10) => {
-                set({ isMatchLoading: true });
-                try {
-                    let latitude  = lat;
-                    let longitude = lon;
-
-                    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-                        if (__DEV__) console.log('🔥 [Match] Fetching device location...');
-
-                        const Location = await import('expo-location');
-
-                        const { status } = await Location.requestForegroundPermissionsAsync();
-                        if (status !== 'granted') {
-                            if (__DEV__) console.warn('[Match] Location permission denied');
-                            set({
-                                matchResults:  { users: [] },
-                                isMatchLoading: false,
-                            });
-                            return;
-                        }
-
-                        const location = await Location.getCurrentPositionAsync({
-                            accuracy: Location.Accuracy.Balanced,
-                        });
-                        latitude  = location.coords.latitude;
-                        longitude = location.coords.longitude;
-                    }
-
-                    const lat4 = parseFloat(latitude.toFixed(4));
-                    const lon4 = parseFloat(longitude.toFixed(4));
-
-                    if (__DEV__) {
-                        console.log(`🔥 [Match] Fetching @ (${lat4}, ${lon4}) radius=${radiusKm}km`);
-                    }
-
-                    // ⭐️ Added mode=match to filter only Match-enabled users
-                    const data = await fetchAPI(`/geo/radar?lat=${lat4}&lon=${lon4}&radius=${radiusKm}&mode=match`);
-
-                    set({
-                        matchResults: {
-                            users: Array.isArray(data?.users) ? data.users : [],
-                        },
-                    });
-                } catch (e) {
-                    if (__DEV__) console.warn('[Match] Fetch failed:', e?.message || e);
-                    set({ matchResults: { users: [] } });
-                } finally {
-                    set({ isMatchLoading: false });
-                }
-            },
-            
             // ==========================================
             // 🏆 WEEKLY CHALLENGE
             // ==========================================

@@ -1,7 +1,7 @@
 // client/src/components/modals/AiModal.js
-// 🏆 KliqMind V3.3: Clean Header, FULL DARK MODE COMPATIBLE & Memory Leak Patched 🏆
+// 🏆 KliqMind V3.4 Enterprise: Clean Header, FULL DARK MODE & Zero-Lag Auto-Scroll 🏆
 
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { 
     Modal, View, Text, ScrollView, TextInput, 
     TouchableOpacity, ActivityIndicator, KeyboardAvoidingView, 
@@ -11,15 +11,13 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Speech from 'expo-speech'; 
 import { useAppStore } from '../../store/useAppStore'; 
 
-const { width } = Dimensions.get('window');
-
 const formatAiText = (text) => {
     if (!text || typeof text !== 'string') return "";
     return text.replace(/KliqTap/g, 'KliqMind');
 };
 
 export default function AiModal({ 
-    visible, onClose, thread, isLoading, input, onInputChange, onSubmit 
+    visible, onClose, thread = [], isLoading, input, onInputChange, onSubmit 
 }) {
     const scrollViewRef = useRef();
     const [isVoiceMode, setIsVoiceMode] = useState(false);
@@ -27,36 +25,42 @@ export default function AiModal({
     const [smartContextActive, setSmartContextActive] = useState(false);
     const pulseAnim = useRef(new Animated.Value(1)).current;
 
-    // ⭐️ הוספת משיכת הגדרות למצב לילה
     const { isAiSpeaking, setIsAiSpeaking, userSettings } = useAppStore();
     const isDark = userSettings?.darkMode === true;
+    // [FIX] isAiSpeaking is a single global boolean (shared via the store,
+    // also used by the voice-mode pulse circle below). The per-bubble
+    // speaker icon used to key off that same boolean, so every assistant
+    // bubble lit up as "playing" together whenever ANY message was being
+    // read aloud, instead of just the one actually playing. This local
+    // index tracks which specific message is currently speaking, without
+    // changing what the global isAiSpeaking flag means anywhere else.
+    const [speakingIndex, setSpeakingIndex] = useState(null);
 
-    // סינון חכם: מוריד את הודעת ה"מערכת" הכפולה
-    const displayThread = thread.filter(m => !(m.role === 'system' && m.text.includes('How can I help you connect today')));
-
+    const displayThread = thread.filter(m => !(m.role === 'system' && m.text?.includes('How can I help you connect today')));
     const hasServerMessages = displayThread.some(m => m.role === 'assistant' || (m.role === 'user' && m.text));
     const showWelcomeFrame = !hasServerMessages && !isLoading;
 
-    const speakMessage = (text) => {
+    const stopSpeaking = useCallback(() => {
+        Speech.stop();
+        setIsAiSpeaking(false);
+        setSpeakingIndex(null);
+    }, [setIsAiSpeaking]);
+
+    const speakMessage = useCallback((text, index = null) => {
         if (!text) return;
         Speech.stop(); 
         setIsAiSpeaking(true);
+        setSpeakingIndex(index);
         Speech.speak(text, {
             language: 'en',
             pitch: 1.0,
             rate: 0.9,
-            onDone: () => setIsAiSpeaking(false),
-            onStopped: () => setIsAiSpeaking(false),
-            onError: () => setIsAiSpeaking(false)
+            onDone: () => { setIsAiSpeaking(false); setSpeakingIndex(null); },
+            onStopped: () => { setIsAiSpeaking(false); setSpeakingIndex(null); },
+            onError: () => { setIsAiSpeaking(false); setSpeakingIndex(null); }
         });
-    };
+    }, [setIsAiSpeaking]);
 
-    const stopSpeaking = () => {
-        Speech.stop();
-        setIsAiSpeaking(false);
-    };
-
-    // ⭐️ [MEM-LEAK FIX] Clearance לעצירת האנימציה כשחלון ה-AI נסגר ⭐️
     useEffect(() => {
         let animation;
         if (isVoiceMode || isAiSpeaking) {
@@ -81,10 +85,13 @@ export default function AiModal({
         if (visible && isVoiceMode && lastMsg?.role === 'assistant' && !isLoading) {
             speakMessage(lastMsg.text);
         }
-        if (scrollViewRef.current && visible) {
-            setTimeout(() => { scrollViewRef.current?.scrollToEnd({ animated: true }); }, 100);
+    }, [thread, isLoading, visible, isVoiceMode, speakMessage]);
+
+    useEffect(() => {
+        if (!visible) {
+            stopSpeaking();
         }
-    }, [thread, isLoading, visible, isVoiceMode]);
+    }, [visible, stopSpeaking]);
 
     const handleSubmit = () => {
         if (input.trim()) {
@@ -107,8 +114,6 @@ export default function AiModal({
                         style={localStyles.keyboardContainer}
                         keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
                     >
-                        
-                        {/* HEADER - עיצוב מתוקן ללא דחיסות */}
                         <View style={[localStyles.header, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderBottomColor: isDark ? '#333' : '#f0f0f0' }]}>
                             <View style={localStyles.headerTopRow}>
                                 <TouchableOpacity onPress={() => { stopSpeaking(); onClose(); }} style={localStyles.iconBtnLeft}>
@@ -133,7 +138,6 @@ export default function AiModal({
                             </View>
                         </View>
 
-                        {/* CONTENT AREA */}
                         {isVoiceMode ? (
                             <View style={[localStyles.voiceContainer, { backgroundColor: isDark ? '#000' : '#fff' }]}>
                                 <Animated.View style={[localStyles.pulseCircle, { transform: [{ scale: pulseAnim }], backgroundColor: isAiSpeaking ? '#2196F3' : '#6200EE' }]}>
@@ -147,8 +151,13 @@ export default function AiModal({
                                 </TouchableOpacity>
                             </View>
                         ) : (
-                            <ScrollView ref={scrollViewRef} style={[localStyles.scrollArea, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]} contentContainerStyle={localStyles.scrollContent} keyboardShouldPersistTaps="handled">
-                                
+                            <ScrollView 
+                                ref={scrollViewRef} 
+                                style={[localStyles.scrollArea, { backgroundColor: isDark ? '#000' : '#F9FAFB' }]} 
+                                contentContainerStyle={localStyles.scrollContent} 
+                                keyboardShouldPersistTaps="handled"
+                                onContentSizeChange={() => scrollViewRef.current?.scrollToEnd({ animated: true })}
+                            >
                                 {showWelcomeFrame && (
                                     <View style={localStyles.welcomeContainer}>
                                         <View style={[localStyles.welcomeGlassCard, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#f0f0f0' }]}>
@@ -171,8 +180,8 @@ export default function AiModal({
                                             <Text style={[localStyles.msgText, m.role === "user" ? { color: '#fff' } : { color: isDark ? '#ddd' : '#333' }]}>{formatAiText(m.text)}</Text>
                                             
                                             {m.role === 'assistant' && (
-                                                <TouchableOpacity onPress={() => speakMessage(m.text)} style={localStyles.bubbleSpeakBtn}>
-                                                    <Ionicons name={isAiSpeaking ? "volume-medium" : "volume-medium-outline"} size={18} color={isDark ? '#888' : "#999"} />
+                                                <TouchableOpacity onPress={() => speakMessage(m.text, i)} style={localStyles.bubbleSpeakBtn}>
+                                                    <Ionicons name={isAiSpeaking && speakingIndex === i ? "volume-medium" : "volume-medium-outline"} size={18} color={isDark ? '#888' : "#999"} />
                                                 </TouchableOpacity>
                                             )}
                                         </View>
@@ -190,7 +199,6 @@ export default function AiModal({
                             </ScrollView>
                         )}
                         
-                        {/* INPUT AREA */}
                         {!isVoiceMode && (
                             <View style={[localStyles.inputContainer, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderTopColor: isDark ? '#333' : '#f0f0f0' }]}>
                                 <TouchableOpacity 

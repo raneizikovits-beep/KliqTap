@@ -20,7 +20,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
-import { fetchAPI } from '../store/api'; // ← שנה לנתיב הנכון אם שונה אצלך
+import { fetchAPI, API_BASE_URL } from '../store/api'; // ← שנה לנתיב הנכון אם שונה אצלך
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Background helpers — fire-and-forget, לא חוסמים את הניווט לפיד
@@ -31,6 +31,13 @@ import { fetchAPI } from '../store/api'; // ← שנה לנתיב הנכון א�
  * רץ ברקע אחרי הניווט, שגיאות נרשמות ב-log בלבד.
  */
 async function importGalleryAssets(assets) {
+    // [FIX] Was calling `api.post(...)` — `api` was never imported anywhere in
+    // this file (only `fetchAPI` was), so every call here threw
+    // `ReferenceError: api is not defined`. Because this runs fire-and-forget
+    // inside a try/catch that only console.warns, the error was completely
+    // silent — the user saw onboarding finish normally, believing their
+    // photos were imported, while nothing was ever actually uploaded.
+    const token = useAppStore.getState?.()?.token;
     for (const asset of assets) {
         try {
             const formData = new FormData();
@@ -42,8 +49,10 @@ async function importGalleryAssets(assets) {
             formData.append('text', '');          // כיתוב ריק לעריכה מאוחרת
             formData.append('source', 'gallery_import');
 
-            await api.post('/posts', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' },
+            await fetch(`${API_BASE_URL}/posts`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` }, // No Content-Type — fetch sets the multipart boundary itself
+                body: formData,
             });
         } catch (e) {
             console.warn('[Import] Failed to upload asset:', e?.message);
@@ -56,6 +65,8 @@ async function importGalleryAssets(assets) {
  * הקובץ מעובד ב-ImportModule בצד השרת — המשתמש לא מחכה.
  */
 async function uploadArchive(file, platform) {
+    // [FIX] Same bug as importGalleryAssets — `api.post` never existed here.
+    const token = useAppStore.getState?.()?.token;
     try {
         const formData = new FormData();
         formData.append('archive', {
@@ -65,9 +76,10 @@ async function uploadArchive(file, platform) {
         });
         formData.append('platform', platform);
 
-        await api.post('/import/archive', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' },
-            timeout: 120_000, // ארכיבים יכולים להיות גדולים
+        await fetch(`${API_BASE_URL}/import/archive`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
         });
     } catch (e) {
         console.warn(`[Import] ${platform} archive failed:`, e?.message);

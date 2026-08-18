@@ -1,53 +1,19 @@
 /**
- * VoiceClip.js — KLIQ 2026 Edition  ·  v2.0
+ * VoiceClip.js — KLIQ 2026 Edition  ·  v2.2 (Android Hardware Guard Fix)
  *
- * NEW in v2.0:
+ * NEW in v2.2:
  * ─────────────────────────────────────────────────────────────────────────
- * [FEATURE] Full publish pipeline:
- *   • Destination picker: FEED (permanent) or PULSE (24h story).
- *   • handlePublish() uploads via uploadFile() then calls createPost() or
- *     createPulse() from useAppStore based on user selection.
- *   • Button label and colour adapt to chosen destination.
- *
- * [FEATURE] Save / Share to Device:
- *   • Share icon button opens native share sheet via expo-sharing.
- *   • Works across iOS/Android — user can save to Files, AirDrop, WhatsApp, etc.
- *   • MediaLibrary is not used for audio since gallery support is unreliable
- *     across platforms; expo-sharing is the correct cross-platform approach.
- *
- * [NOTE] createPost / createPulse expected in useAppStore:
- *     createPost({ content, mediaUrls, mediaType, trend, voiceMod })
- *     createPulse({ media, mediaType, trend })
- * ─────────────────────────────────────────────────────────────────────────
- *
- * Max recording duration: 3 minutes (180s) — appropriate for voice/audio clips.
- * Video uses the separate duration picker in VideoLab.js.
- *
- * Retained from v1.1:
- * ─────────────────────────────────────────────────────────────────────────
- * [BUG]   Waveform bars use stable per-bar target captured once per cycle.
- * [BUG]   stopPlay unloads audio session properly (no battery leak).
- * [BUG]   Separate recordTimerRef / playTimerRef (no timer collision).
- * [BUG]   Timer starts only after playAsync resolves (no 0:00 flash).
- * [BUG]   isStartingRef synchronous lock prevents double-tap race.
- * [BUG]   useWindowDimensions() replaces static Dimensions.get().
- * [BUG]   POST alert() crash on native fixed; now Toast + uploadFile().
- * [UX]    9-bar waveform, 3-min cap, countdown warning, auto-stop.
- * [DESIGN] Voice mods with neon glow, max-duration track, pulse ring.
+ * [BUG FIX] Android MediaRecorder `IllegalStateException` on rapid stop.
+ *           Added a hardware throttle: if stop() is called under 1 second 
+ *           from start(), we inject a 600ms breather to allow the hardware 
+ *           to safely close the audio pipeline.
+ * [BUG FIX] Added `isStoppingRef` to completely eliminate double-stop 
+ *           race conditions.
+ * [FAILSAFE] If the hardware does reject the stop command, the Catch block
+ *           now cleanly resets the UI state back to 0:00 instead of 
+ *           leaving the user trapped in a frozen recording state.
  * ─────────────────────────────────────────────────────────────────────────
  */
-
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-    View, Text, StyleSheet, TouchableOpacity,
-    Animated, Easing, SafeAreaView, Platform,
-    ScrollView, useWindowDimensions, ActivityIndicator,
-} from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { createAudioPlayer, setAudioModeAsync, requestRecordingPermissionsAsync, AudioRecorder } from 'expo-audio';
-import * as Sharing from 'expo-sharing';
-import Toast from 'react-native-toast-message';
-import { useAppStore } from '../../store/useAppStore';
 
 if (typeof __DEV__ === 'undefined') {
     Object.defineProperty(
@@ -57,7 +23,25 @@ if (typeof __DEV__ === 'undefined') {
     );
 }
 
-const MAX_RECORD_SECONDS = 180; // 3 minutes — appropriate for voice/audio
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+    View, Text, StyleSheet, TouchableOpacity,
+    Animated, Easing, SafeAreaView, Platform,
+    ScrollView, useWindowDimensions, ActivityIndicator, Alert
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { Camera } from 'expo-camera';
+import { 
+    useAudioPlayer, 
+    useAudioRecorder, 
+    setAudioModeAsync, 
+    RecordingPresets 
+} from 'expo-audio';
+import * as Sharing from 'expo-sharing';
+import Toast from 'react-native-toast-message';
+import { useAppStore } from '../../store/useAppStore';
+
+const MAX_RECORD_SECONDS = 180; // 3 minutes
 const BAR_COUNT = 9;
 
 const VOICE_MODS = [
@@ -87,20 +71,15 @@ const DESTINATIONS = [
     },
 ];
 
-// ─────────────────────────────────────────────────────────────────────────
 export const VoiceClip = ({ sheet, onClose, isDark }) => {
-    // ── Store ──────────────────────────────────────────────────────────────
     const uploadFile  = useAppStore(s => s.uploadFile);
     const createPost  = useAppStore(s => s.createPost  ?? null);
     const createPulse = useAppStore(s => s.createPulse ?? null);
 
-    // ── State ──────────────────────────────────────────────────────────────
     const [isRecording,    setIsRecording]    = useState(false);
-    const [recording,      setRecording]      = useState(null);
     const [recordedUri,    setRecordedUri]    = useState(null);
-    const [recordedDuration, setRecordedDuration] = useState(0); // 👈 שומרים את האורך המדויק
+    const [recordedDuration, setRecordedDuration] = useState(0); 
     const [isPlaying,      setIsPlaying]      = useState(false);
-    const [sound,          setSound]          = useState(null);
     const [timer,          setTimer]          = useState(0);
     const [selectedMod,    setSelectedMod]    = useState(VOICE_MODS[0]);
     const [timeRemaining,  setTimeRemaining]  = useState(MAX_RECORD_SECONDS);
@@ -113,29 +92,29 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
     const { height: SCREEN_HEIGHT } = useWindowDimensions();
     const dynamicScreenStyle = { height: SCREEN_HEIGHT * 0.85 };
 
-    // ── Refs ───────────────────────────────────────────────────────────────
+    const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+    const audioPlayer = useAudioPlayer(recordedUri);
+
     const recordTimerRef  = useRef(null);
     const playTimerRef    = useRef(null);
     const isMounted       = useRef(true);
-    const soundRef        = useRef(null);
     const isStartingRef   = useRef(false);
+    const isStoppingRef   = useRef(false); // 👈 הגנה מפני קריאות כפולות לכיבוי
+    const timerValueRef   = useRef(0);
 
     const pulseAnim = useRef(new Animated.Value(1)).current;
     const barAnims  = useRef(Array.from({ length: BAR_COUNT }, () => new Animated.Value(8))).current;
     const pulseLoop = useRef(null);
 
     useEffect(() => {
+        isMounted.current = true;
         return () => {
             isMounted.current = false;
-            clearInterval(recordTimerRef.current);
-            clearInterval(playTimerRef.current);
-            if (soundRef.current) {
-                try { soundRef.current.pause(); soundRef.current.release(); } catch (_) {}
-            }
+            if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+            if (playTimerRef.current) clearInterval(playTimerRef.current);
         };
     }, []);
 
-    // ── Waveform ───────────────────────────────────────────────────────────
     const startWaveform = useCallback(() => {
         const periods = [380, 290, 470, 330, 410, 260, 360, 440, 310];
         barAnims.forEach((anim, i) => {
@@ -155,7 +134,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
         barAnims.forEach(anim => anim.stopAnimation(() => anim.setValue(8)));
     }, [barAnims]);
 
-    // ── Pulse ──────────────────────────────────────────────────────────────
     const startPulse = useCallback(() => {
         const loop = Animated.loop(
             Animated.sequence([
@@ -172,103 +150,115 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
         pulseAnim.setValue(1);
     }, [pulseAnim]);
 
-    // ── Recording (Updated to expo-audio) ──────────────────────────────────
     const startRecording = async () => {
-        if (isRecording || isStartingRef.current) return;
+        if (isRecording || isStartingRef.current || isStoppingRef.current) return;
         isStartingRef.current = true;
         try {
             if (Platform.OS !== 'web') {
-                await requestRecordingPermissionsAsync();
+                await Camera.requestMicrophonePermissionsAsync();
                 await setAudioModeAsync({
-                    allowsRecordingIOS: true,
+                    allowsRecording: true,
                     playsInSilentMode: true,
                 });
             }
             
-            const newRec = new AudioRecorder();
-            await newRec.recordAsync();
+            await audioRecorder.prepareToRecordAsync();
+            audioRecorder.record();
             
-            setRecording(newRec);
             setIsRecording(true);
             setTimer(0);
+            timerValueRef.current = 0;
             setTimeRemaining(MAX_RECORD_SECONDS);
             startPulse();
             startWaveform();
 
             recordTimerRef.current = setInterval(() => {
-                setTimer(prev => {
-                    const next = prev + 1;
-                    setTimeRemaining(MAX_RECORD_SECONDS - next);
-                    if (next >= MAX_RECORD_SECONDS) {
-                        clearInterval(recordTimerRef.current);
-                        stopRecordingInternal(newRec);
-                    }
-                    return next;
-                });
+                timerValueRef.current += 1;
+                setTimer(timerValueRef.current);
+                setTimeRemaining(MAX_RECORD_SECONDS - timerValueRef.current);
+                
+                if (timerValueRef.current >= MAX_RECORD_SECONDS) {
+                    clearInterval(recordTimerRef.current);
+                    stopRecordingInternal();
+                }
             }, 1000);
         } catch (err) {
             if (__DEV__) console.error('[VoiceClip] Recording failed:', err);
+            Alert.alert('Recording Failed', 'Could not start recording. Please check your mic permissions.');
         } finally {
             isStartingRef.current = false;
         }
     };
 
-    const stopRecordingInternal = async (rec) => {
-        if (!rec) return;
-        clearInterval(recordTimerRef.current);
+    const stopRecordingInternal = async () => {
+        if (isStoppingRef.current) return;
+        isStoppingRef.current = true;
+
+        if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+        
         if (isMounted.current) {
             setIsRecording(false);
-            setRecordedDuration(timer);
+            setRecordedDuration(timerValueRef.current);
             stopPulse();
             stopWaveform();
         }
+        
         try {
-            await rec.stopAndUnloadAsync();
-            const uri = rec.uri; 
-            if (isMounted.current) setRecordedUri(uri);
+            // 👈 הגנת החומרה החדשה: מניעת IllegalStateException במכשירי אנדרואיד
+            if (Platform.OS === 'android' && timerValueRef.current < 1) {
+                await new Promise(resolve => setTimeout(resolve, 600)); 
+            }
+            
+            await audioRecorder.stop();
+            if (isMounted.current && audioRecorder.uri) {
+                setRecordedUri(audioRecorder.uri);
+            }
         } catch (err) {
             if (__DEV__) console.error('[VoiceClip] Stop recording failed:', err);
+            // 👈 גיבוי מערכת (Failsafe): אם קורס - איפוס ה-UI למצב התחלתי
+            if (isMounted.current) {
+                setRecordedUri(null);
+                setRecordedDuration(0);
+                setTimer(0);
+                timerValueRef.current = 0;
+                setTimeRemaining(MAX_RECORD_SECONDS);
+            }
+        } finally {
+            isStoppingRef.current = false;
         }
     };
 
     const stopRecording = useCallback(() => {
-        stopRecordingInternal(recording);
-    }, [recording]);
+        stopRecordingInternal();
+    }, [audioRecorder]);
 
-    // ── Playback (Updated to expo-audio) ───────────────────────────────────
     const playRecord = async () => {
         if (!recordedUri) return;
         try {
-            if (soundRef.current) {
-                try { soundRef.current.pause(); soundRef.current.release(); } catch (_) {}
-                soundRef.current = null;
-            }
-            
             await setAudioModeAsync({ playsInSilentMode: true });
-            const newSound = createAudioPlayer({ uri: recordedUri });
             
-            soundRef.current = newSound;
-            setSound(newSound);
+            audioPlayer.seekTo(0);
+            audioPlayer.play();
+            
             setTimer(0);
+            timerValueRef.current = 0;
             setIsPlaying(true);
             startPulse();
             startWaveform();
 
-            newSound.play();
-
             playTimerRef.current = setInterval(() => {
-                setTimer(prev => {
-                    const next = prev + 1;
-                    if (next >= recordedDuration) {
-                        clearInterval(playTimerRef.current);
-                        if (isMounted.current) {
-                            setIsPlaying(false);
-                            stopPulse();
-                            stopWaveform();
-                        }
+                timerValueRef.current += 1;
+                setTimer(timerValueRef.current);
+                
+                if (timerValueRef.current >= recordedDuration) {
+                    clearInterval(playTimerRef.current);
+                    if (isMounted.current) {
+                        setIsPlaying(false);
+                        stopPulse();
+                        stopWaveform();
+                        audioPlayer.seekTo(0);
                     }
-                    return next;
-                });
+                }
             }, 1000);
             
         } catch (err) {
@@ -276,30 +266,28 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
         }
     };
 
-    const stopPlay = useCallback(async () => {
-        clearInterval(playTimerRef.current);
+    const stopPlay = useCallback(() => {
+        if (playTimerRef.current) clearInterval(playTimerRef.current);
         setIsPlaying(false);
         stopPulse();
         stopWaveform();
-        if (soundRef.current) {
+        if (audioPlayer) {
             try {
-                soundRef.current.pause();
-                soundRef.current.release();
-                soundRef.current = null;
-                setSound(null);
+                audioPlayer.pause();
+                audioPlayer.seekTo(0);
             } catch (_) {}
         }
-    }, [stopPulse, stopWaveform]);
+    }, [stopPulse, stopWaveform, audioPlayer]);
 
     const handleRetake = useCallback(() => {
         stopPlay();
         setRecordedUri(null);
         setRecordedDuration(0);
         setTimer(0);
+        timerValueRef.current = 0;
         setTimeRemaining(MAX_RECORD_SECONDS);
     }, [stopPlay]);
 
-    // ── Publish (Feed or Pulse) ────────────────────────────────────────────
     const handlePublish = useCallback(async () => {
         if (!recordedUri || !publishTarget || isPosting) return;
         setIsPosting(true);
@@ -345,7 +333,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
         }
     }, [recordedUri, publishTarget, isPosting, uploadFile, createPost, createPulse, trend, selectedMod, onClose]);
 
-    // ── Share / Save to Device ─────────────────────────────────────────────
     const handleShareAudio = useCallback(async () => {
         if (!recordedUri) return;
         try {
@@ -364,7 +351,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
         }
     }, [recordedUri]);
 
-    // ── Helpers ────────────────────────────────────────────────────────────
     const formatTime = (secs) => {
         const m = Math.floor(secs / 60);
         const s = secs % 60;
@@ -374,7 +360,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
     const isActive = isRecording || isPlaying;
     const maxProgress = isRecording ? (timer / MAX_RECORD_SECONDS) : 0;
 
-    // ── Render ─────────────────────────────────────────────────────────────
     return (
         <View style={[styles.container, dynamicScreenStyle]}>
             <SafeAreaView style={{ flex: 1, justifyContent: 'space-between' }}>
@@ -406,7 +391,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                         {formatTime(timer)}
                     </Text>
 
-                    {/* Max-duration warning */}
                     {isRecording && timeRemaining <= 30 && (
                         <Text style={styles.warningText}>{timeRemaining}s remaining</Text>
                     )}
@@ -417,7 +401,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                             : (isPlaying   ? 'PLAYING BACK...'   : 'READY TO BROADCAST')}
                     </Text>
 
-                    {/* Waveform + mic button */}
                     <View style={styles.visualizerWrap}>
                         {barAnims.map((anim, i) => (
                             <React.Fragment key={i}>
@@ -475,7 +458,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                         ))}
                     </View>
 
-                    {/* Max-duration progress bar */}
                     {isRecording && (
                         <View style={styles.maxDurationTrack}>
                             <View
@@ -494,7 +476,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                 {/* ── FOOTER ── */}
                 <View style={styles.footerWrap}>
 
-                    {/* Voice mod scroller */}
                     <View style={styles.modsContainer}>
                         <Text style={styles.modsLabel}>VOICE ENGINE</Text>
                         <ScrollView
@@ -535,10 +516,8 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                         </ScrollView>
                     </View>
 
-                    {/* Post-recording section */}
                     {recordedUri && (
                         <>
-                            {/* Destination picker */}
                             <View style={styles.destinationSection}>
                                 <Text style={styles.destinationLabel}>PUBLISH TO</Text>
                                 <View style={styles.destinationRow}>
@@ -577,9 +556,7 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                                 </View>
                             </View>
 
-                            {/* Action row */}
                             <View style={styles.actionRow}>
-                                {/* Trash */}
                                 <TouchableOpacity
                                     style={styles.retakeBtn}
                                     onPress={handleRetake}
@@ -590,7 +567,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                                     <Text style={styles.retakeText}>TRASH</Text>
                                 </TouchableOpacity>
 
-                                {/* Share / save to device */}
                                 <TouchableOpacity
                                     style={styles.shareBtn}
                                     onPress={handleShareAudio}
@@ -599,7 +575,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
                                     <Ionicons name="share-outline" size={20} color="#fff" />
                                 </TouchableOpacity>
 
-                                {/* Publish */}
                                 <TouchableOpacity
                                     style={[
                                         styles.postBtn,
@@ -631,7 +606,6 @@ export const VoiceClip = ({ sheet, onClose, isDark }) => {
     );
 };
 
-// ── Styles ─────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
     container: {
         width: '100%',
@@ -664,7 +638,6 @@ const styles = StyleSheet.create({
     },
     trendText: { fontWeight: '900', fontSize: 12, letterSpacing: 1 },
 
-    // Center
     centerArea: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 8 },
     timer: {
         fontSize: 62,
@@ -721,7 +694,6 @@ const styles = StyleSheet.create({
     },
     maxDurationFill: { height: '100%', borderRadius: 2 },
 
-    // Footer
     footerWrap: { paddingBottom: 28 },
     modsContainer: { marginBottom: 16 },
     modsLabel: {
@@ -739,7 +711,6 @@ const styles = StyleSheet.create({
     },
     modText: { color: '#555', fontSize: 11, fontWeight: '900', letterSpacing: 1 },
 
-    // Destination picker
     destinationSection: {
         paddingHorizontal: 20,
         paddingBottom: 12,
@@ -762,7 +733,6 @@ const styles = StyleSheet.create({
     destLabel: { color: '#444', fontSize: 11, fontWeight: '900', letterSpacing: 1.5, marginTop: 2 },
     destSub: { color: '#2A2A2A', fontSize: 9, fontWeight: '700' },
 
-    // Action row
     actionRow: {
         flexDirection: 'row',
         alignItems: 'center',

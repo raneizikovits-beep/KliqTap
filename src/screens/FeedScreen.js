@@ -657,7 +657,7 @@ const EmptyVibe = React.memo(({ vibe, onDrop }) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 //  MAIN SCREEN
 // ═══════════════════════════════════════════════════════════════════════════════
-export default function FeedScreen() {
+export default function FeedScreen({ setSecondSheet }) {
   const navigation = useNavigation();
   const {
     user,
@@ -1018,6 +1018,7 @@ export default function FeedScreen() {
         visible={!!likesPostId}
         onClose={() => setLikesPostId(null)}
         isDark={isDark}
+        setSecondSheet={setSecondSheet}
       />
     </View>
   );

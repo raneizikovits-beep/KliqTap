@@ -10,6 +10,7 @@ import { supabase } from '../lib/supabase';
 import { socialInitialState } from './socialSlice';
 import { chatInitialState } from './chatSlice';
 import { notificationBridge } from '../services/notificationBridge';
+import { configureGoogleSignIn } from '../utils/googleAuth';
 
 // ─────────────────────────────────────────────────────────────
 // Auth-specific initial state
@@ -61,10 +62,6 @@ export const initialGlobalState = Object.freeze({
     ...chatInitialState,
 });
 
-const GOOGLE_WEB_CLIENT_ID =
-    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-    '308566435476-mkic524iktgtaj7umm7rlrq4svru3ag0.apps.googleusercontent.com';
-
 const registerPushTokenSilently = () => {
     notificationBridge.emit('auth:login', {});
 };
@@ -75,6 +72,9 @@ const registerPushTokenSilently = () => {
 // re-initialized to null on every call, making the guard a no-op — it could
 // never see the previous invocation's subscription to remove it.
 let appStateSubscription = null;
+
+// Same reasoning as appStateSubscription above, for the Supabase web auth listener.
+let webAuthSubscription = null;
 
 // ─────────────────────────────────────────────────────────────
 // Slice factory
@@ -166,7 +166,8 @@ export const createAuthSlice = (set, get) => {
 
             // ⭐️ התיקון הקריטי: המאזין של גוגל מחכה כאן, ברגע שהאתר נטען! ⭐️
             if (Platform.OS === 'web') {
-                supabase.auth.onAuthStateChange(async (event, session) => {
+                webAuthSubscription?.unsubscribe();
+                const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
                     if (event === 'SIGNED_IN' && session?.access_token) {
                         if (get().token === session.access_token) return;
                         await api.setAuthTokens(session.access_token, session.refresh_token);
@@ -193,6 +194,7 @@ export const createAuthSlice = (set, get) => {
                         set({ ...authInitialState, isInitialized: true });
                     }
                 });
+                webAuthSubscription = subscription;
             }
 
             try {
@@ -314,14 +316,7 @@ export const createAuthSlice = (set, get) => {
                 }
 
                 // ─── NATIVE (Android / iOS) ────────────────────────────
-                GoogleSignin.configure({
-                    scopes: [
-                        'https://www.googleapis.com/auth/userinfo.email',
-                        'https://www.googleapis.com/auth/userinfo.profile',
-                    ],
-                    webClientId: GOOGLE_WEB_CLIENT_ID,
-                    offlineAccess: true,
-                });
+                configureGoogleSignIn();
 
                 await GoogleSignin.hasPlayServices();
                 const userInfo = await GoogleSignin.signIn();

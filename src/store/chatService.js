@@ -377,6 +377,20 @@ class ChatService {
         this.emit('send-signal-answer', { targetUserId: String(targetUserId), signal, roomId: String(roomId) });
     }
 
+    // ⭐️ [FIX] הייתה חסרה לגמרי. setupPeerConnection ב-chatSlice.js קורא ל-
+    // chatService.sendIceCandidate() בתוך pc.onicecandidate בלי typeof guard —
+    // כלומר זה זרק TypeError על כל מועמד ICE מקומי, בשקט (catch ריק), אף פעם
+    // לא הגיע לצד השני. הצד המקבל (המאזין ל-'signal-ice-candidate' למעלה)
+    // בנוי ומוכן ומחכה למועמדים שמעולם לא הגיעו — trickle ICE היה חד-כיווני,
+    // מה שאומר שלרוב שיחות בין רשתות שונות (לא אותו NAT) לא היו מצליחות
+    // לבסס חיבור מדיה. שם ה-event ותצורת ה-payload תואמים בדיוק ל-pattern
+    // של send-signal-offer/send-signal-answer, והשדה candidate ברמה עליונה
+    // (לא מקונן תחת signal) תואם בדיוק למה שהמאזין ל-signal-ice-candidate
+    // כבר קורא (data.candidate) — כדאי לוודא מול ה-gateway בשרת.
+    sendIceCandidate(targetUserId, candidate, roomId) {
+        this.emit('send-signal-ice-candidate', { targetUserId: String(targetUserId), candidate, roomId: String(roomId) });
+    }
+
     // ✅ FIX: server reads data.groupId (not chatId) to broadcast to the room
     addReaction(messageId, emoji, groupId) {
         if (__DEV__) console.log(`[Reaction] msgId=${messageId} emoji=${emoji} groupId=${groupId}`);

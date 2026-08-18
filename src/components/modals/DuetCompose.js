@@ -1,44 +1,4 @@
-// DuetCompose.js — Production v4.1
-// ✅ v3.0 base preserved (numeric layout heights, clean sync engine, layout modes)
-// 🆕 v4.0 #1 — Audio FX: Echo / Reverb / Concert Hall / Harmony / Pitch on the take
-// 🆕 v4.0 #2 — Co-Singer: invite a friend to a real-time WebRTC duet
-// 🆕 v4.0 #3 — Publish to Feed (→ Profile) or Pulse, with a caption
-// 🆕 v4.0 #4 — Web (Chrome) support: iframe fallback for the YouTube source
-// 🐛 Fixes  — mode="video" recording, stable WebView source, square bottom corners,
-//             translucent record button, full-bleed camera
-//
-// [V4.1 — "Trends Publish" Audit Pass]:
-//   [BUG]   This was the one sibling file STILL using `Dimensions.get('window')`
-//           captured once at module load — the exact recurring bug already
-//           fixed in PollVote.js and LiveRoom.js in earlier audit passes
-//           (rotation/resize never updates SCREEN_HEIGHT, so PANEL_H, the
-//           layout-mode heights, and the container's minHeight all go stale
-//           on rotation). Fixed with useWindowDimensions(). Because PANEL_H
-//           and LAYOUT_MODES derive from SCREEN_HEIGHT, they've moved from
-//           module-level constants to a useMemo inside the component;
-//           styles.container/.loadingScreen no longer bake in a static
-//           minHeight — it's merged in inline at each render call site,
-//           matching the pattern already used in PollVote.js/LiveRoom.js.
-//   [BUG]   startRecording's catch block only logged to console — if
-//           recordAsync() or processRecording() threw (e.g. camera busy,
-//           FX processing failure), the user was left staring at a frozen
-//           recording screen with zero feedback. Added a user-facing Alert,
-//           matching the pattern already used for record failures elsewhere
-//           in this file's sibling components (LiveRoom's startStream).
-//   [BUG]   reapplyFX (used by both the FX preset chips and the intensity
-//           stops on the results screen) had NO try/catch at all — a
-//           processRecording() failure here would throw as an unhandled
-//           promise rejection. Also had no race-guard: tapping two FX chips
-//           quickly fires two overlapping processRecording() calls, and
-//           whichever resolves LAST wins — not whichever was tapped last.
-//           Fixed with try/catch + a request-id ref so a stale response
-//           can never clobber a newer one.
-//
-// PROPS (all optional except onClose):
-//   sheet        → { trend }
-//   onClose      → close the sheet
-//   supabase     → your Supabase client (required for live Co-Singer)
-//   currentUser  → { id, name } (optional)
+// DuetCompose.js — Production v4.2 (Hermes Text-Node Strict Fix)
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
@@ -48,21 +8,14 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
 import { WebView } from 'react-native-webview';
-import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
+import { VideoView, useVideoPlayer } from 'expo-video';
 
 import { useAudioFX } from './useAudioFX';
 import { useCoSinger } from './useCoSinger';
-import * as api from '../../store/api';   // 👈 your existing API wrapper (auth + FormData)
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import * as api from '../../store/api';
+import { trackEvent } from '../../utils/analytics';
 
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-// 🔧 v4.0 — stable source object (module-level) so FX/layout re-renders never reload it
 const DUET_SOURCE = { uri: 'https://m.youtube.com/results?search_query=trending+shorts+duet+challenge' };
-// 🔧 v4.0 — react-native-webview can't render on web; use a YouTube embed iframe there
-// 🔧 v4.0.8 — YouTube killed listType=search embeds (404/410 since Nov 2020),
-// which is why Chrome showed "WebView does not support this platform" / blank.
-// A PLAYLIST embed still works. Swap the ID for any playlist you like.
 const DUET_PLAYLIST_ID = 'PLirAqAtl_h2r5g8xGajEwdXd3x1sZh8hC';
 const DUET_WEB_SRC = `https://www.youtube.com/embed/videoseries?list=${DUET_PLAYLIST_ID}&autoplay=1&rel=0`;
 
@@ -72,17 +25,11 @@ const formatTime = (secs) => {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 };
 
-// [FIX] PANEL_H / LAYOUT_MODES used to be module-level constants derived from
-// a one-time Dimensions.get('window') snapshot. They're now computed inside
-// the component (see buildLayoutModes + useMemo below) from the reactive
-// useWindowDimensions() height, so rotation/resize actually updates them.
 const buildLayoutModes = (panelH) => [
-  // 🔧 v4.0.9 — camera (YOU) is now the dominant half, like a real duet app.
   { key: 'split',   sourceH: Math.floor(panelH * 0.40), label: '40/60',    icon: 'git-compare-outline' },
   { key: 'compact', sourceH: Math.floor(panelH * 0.24), label: 'Focus Me', icon: 'person-outline'      },
   { key: 'study',   sourceH: Math.floor(panelH * 0.62), label: 'Study',    icon: 'eye-outline'         },
 ];
-
 
 const INTENSITY_STOPS = [
   { label: 'LOW', value: 0.35 },
@@ -104,8 +51,6 @@ const getRating = (peak) => {
   return               { text: 'NICE TRY! 💪',      color: '#FF006E' };
 };
 
-// 🆕 v4.0 — memoized YouTube stage; renders ONCE so FX/layout taps never reload it.
-// Accepts a height so the layout modes (50/50, Focus, Study) still work.
 const DuetStage = React.memo(function DuetStage({ height }) {
   return (
     <View style={[styles.sourceSegment, { height }]}>
@@ -130,7 +75,6 @@ const DuetStage = React.memo(function DuetStage({ height }) {
   );
 });
 
-// 🆕 lazy RTCView wrappers so SOLO mode never touches react-native-webrtc native.
 const RemoteVideo = ({ stream, style }) => {
   const { RTCView } = require('react-native-webrtc');
   return <RTCView streamURL={stream.toURL()} style={style} objectFit="cover" />;
@@ -140,7 +84,6 @@ const LocalVideo = ({ stream, style }) => {
   return <RTCView streamURL={stream.toURL()} style={style} objectFit="cover" mirror />;
 };
 
-// 🆕 FX preset chips + intensity (shared visual language with KaraokeRoom)
 const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   <View style={styles.fxPanel}>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.fxRow}>
@@ -174,8 +117,6 @@ const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   </View>
 );
 
-// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
-// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
 const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -196,12 +137,8 @@ const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
 
   return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
 });
-// ─────────────────────────────────────────────────────────────────────────────
 
-// ─── Component ────────────────────────────────────────────────────────────────
 export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) => {
-  // [FIX] Reactive — re-renders on rotation/resize, unlike Dimensions.get('window')
-  // captured once at module load. See header changelog [V4.1].
   const { height: SCREEN_HEIGHT } = useWindowDimensions();
 
   const [hasPermission, setHasPermission] = useState(null);
@@ -214,13 +151,12 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const [syncPeak,      setSyncPeak]      = useState(0);
   const [syncEvent,     setSyncEvent]     = useState(null);
 
-  // 🆕 v4.0 state
   const [selectedFX,  setSelectedFX]  = useState('dry');
   const [fxIntensity, setFxIntensity] = useState(0.6);
-  const [mode,        setMode]        = useState('solo'); // 'solo' | 'duet'
+  const [mode,        setMode]        = useState('solo');
   const [joinCode,    setJoinCode]    = useState('');
   const [caption,     setCaption]     = useState('');
-  const [publishTo,   setPublishTo]   = useState('feed'); // 'feed' | 'pulse'
+  const [publishTo,   setPublishTo]   = useState('feed');
   const [posting,     setPosting]     = useState(false);
 
   const { FX_PRESETS, processRecording, processing } = useAudioFX();
@@ -229,8 +165,8 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const cameraRef   = useRef(null);
   const timerRef    = useRef(null);
   const syncPeakRef = useRef(0);
-  const rawDuetRef  = useRef(null); // raw recording before FX (so we can re-apply)
-  const fxRequestIdRef = useRef(0); // 🆕 v4.1 — race-guard for reapplyFX, see below
+  const rawDuetRef  = useRef(null);
+  const fxRequestIdRef = useRef(0);
 
   const pulseAnim   = useRef(new Animated.Value(1)).current;
   const scoreAnim   = useRef(new Animated.Value(1)).current;
@@ -239,9 +175,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const layoutAnim  = useRef(new Animated.Value(1)).current;
   const syncBarAnim = useRef(new Animated.Value(0)).current;
 
-  // [FIX] PANEL_H/LAYOUT_MODES now derive from the reactive SCREEN_HEIGHT
-  // above instead of a one-time module-level snapshot. useMemo keeps this
-  // from rebuilding the array on every render — only when height changes.
   const PANEL_H = SCREEN_HEIGHT * 0.87 - 160;
   const LAYOUT_MODES = useMemo(() => buildLayoutModes(PANEL_H), [PANEL_H]);
 
@@ -250,7 +183,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const duetLive  = mode === 'duet' && co.status === 'live';
   const duetSetup = mode === 'duet' && co.status !== 'live';
 
-  // ── Mount ──────────────────────────────────────────────────────────────────
   useEffect(() => {
     Animated.timing(headerAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
     (async () => {
@@ -261,7 +193,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     })();
   }, []);
 
-  // ── Recording engine ──────────────────────────────────────────────────────
   useEffect(() => {
     if (!isRecording) {
       pulseAnim.setValue(1);
@@ -311,7 +242,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     };
   }, [isRecording]);
 
-  // ── Handlers ──────────────────────────────────────────────────────────────
   const startRecording = async () => {
     if (!cameraRef.current || isRecording) return;
     syncPeakRef.current = 50;
@@ -322,14 +252,12 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     try {
       const data = await cameraRef.current.recordAsync({ maxDuration: 60 });
       if (data?.uri) {
-        rawDuetRef.current = data.uri;                                       // keep raw
-        const fxUri = await processRecording(data.uri, selectedFX, fxIntensity); // bake FX
+        rawDuetRef.current = data.uri;
+        const fxUri = await processRecording(data.uri, selectedFX, fxIntensity);
         setRecordedDuet(fxUri);
       }
     } catch (e) {
       console.error('[DuetCompose] record error:', e);
-      // [FIX] Was silent — user was left on a frozen recording screen with no
-      // feedback at all if recordAsync()/processRecording() threw.
       Alert.alert('Recording Failed', 'Could not record your duet. Please try again.');
     }
     setIsRecording(false);
@@ -348,12 +276,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     syncPeakRef.current = 0;
   };
 
-  // 🆕 re-apply a different FX on the results screen, from the raw take
-  // [FIX] Was missing try/catch entirely (an unhandled rejection on failure)
-  // and had no race-guard — tapping two FX chips quickly fired two
-  // overlapping processRecording() calls, and whichever happened to resolve
-  // LAST won, not whichever was tapped last. requestId fixes both: a stale
-  // response is simply dropped.
   const reapplyFX = async (key, intensity = fxIntensity) => {
     setSelectedFX(key);
     if (!rawDuetRef.current) return;
@@ -374,11 +296,9 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     setLayoutIdx((layoutIdx + 1) % LAYOUT_MODES.length);
   };
 
-  // 🆕 duet mode toggles
   const enterDuet = () => setMode('duet');
   const exitDuet  = () => { co.leave(); setMode('solo'); };
 
-  // 🆕 publish: FEED → POST /posts ; PULSE → POST /pulse (both field "image")
   const publishDuet = async () => {
     if (!recordedDuet || posting) return;
     const isPulse  = publishTo === 'pulse';
@@ -393,7 +313,7 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
       if (isPulse) form.append('vibe', 'Happy');
 
       await api.fetchAPI(endpoint, { method: 'POST', body: form });
-      trackEvent('duet_published', { target: publishTo, syncScore: syncPeak }); // 👈 הדיווח
+      trackEvent('duet_published', { target: publishTo, syncScore: syncPeak });
 
       Alert.alert(
         'Posted! 🎉',
@@ -411,7 +331,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   const syncBarWidth = syncBarAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
   const syncBarColor = syncScore >= 80 ? '#00F5D4' : syncScore >= 55 ? '#FF9F1C' : '#FF006E';
 
-  // ── Permission states ──────────────────────────────────────────────────────
   if (hasPermission === null || hasAudio === null) return (
     <View style={[styles.loadingScreen, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <ActivityIndicator size="large" color="#FF006E" />
@@ -425,7 +344,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     </View>
   );
 
-  // ── Preview / Results Screen ────────────────────────────────────────────────
   if (recordedDuet) {
     const rating = getRating(syncPeak);
     return (
@@ -440,10 +358,10 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
           </Animated.View>
 
           <View style={styles.previewVideoWrap}>
-            <PreviewVideo uri={recordedDuet} /> {/* 👈 שימוש ב-PreviewVideo החדש */}
+            <PreviewVideo uri={recordedDuet} />
             <View style={[styles.syncOverlay, { borderColor: `${rating.color}44` }]}>
               <Text style={styles.syncOverlayLabel}>PEAK SYNC</Text>
-              <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{syncPeak}%</Text>
+              <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{`${syncPeak}%`}</Text>
             </View>
             {processing && (
               <View style={styles.fxProcessing}>
@@ -453,7 +371,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
             )}
           </View>
 
-          {/* 🆕 swap the effect on your take without re-recording */}
           <FXPanel
             presets={FX_PRESETS}
             selected={selectedFX}
@@ -462,7 +379,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
             onIntensity={(v) => { setFxIntensity(v); reapplyFX(selectedFX, v); }}
           />
 
-          {/* 🆕 caption */}
           <TextInput
             value={caption}
             onChangeText={setCaption}
@@ -473,7 +389,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
             multiline
           />
 
-          {/* 🆕 publish target */}
           <View style={styles.targetRow}>
             <TouchableOpacity style={[styles.targetChip, publishTo === 'feed' && styles.targetChipOn]} onPress={() => setPublishTo('feed')}>
               <Ionicons name="newspaper-outline" size={15} color={publishTo === 'feed' ? '#fff' : '#9A9AA8'} />
@@ -510,11 +425,9 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
     );
   }
 
-  // ── Recording Screen ───────────────────────────────────────────────────────
   return (
     <View style={[styles.container, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <SafeAreaView style={{ flex: 1 }}>
-        {/* Header */}
         <Animated.View style={[styles.header, { opacity: headerAnim }]}>
           <TouchableOpacity onPress={mode === 'duet' ? exitDuet : onClose} style={styles.iconBtn}>
             <Ionicons name={mode === 'duet' ? 'arrow-back' : 'close'} size={26} color="#fff" />
@@ -539,19 +452,15 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
           }
         </Animated.View>
 
-        {/* Split screen */}
         <Animated.View style={[styles.splitWrap, { transform: [{ scale: layoutAnim }] }]}>
-          {/* Source (YouTube) — memoized + stable, web-safe */}
           <DuetStage height={layout.sourceH} />
 
-          {/* Divider */}
           <View style={styles.splitDivider}>
             <View style={styles.divLine} />
             <View style={styles.divPill}><Text style={styles.divText}>DUET</Text></View>
             <View style={styles.divLine} />
           </View>
 
-          {/* Bottom segment: SOLO camera OR live duet split */}
           <View style={styles.cameraSegment}>
             {mode === 'solo' && (
               <CameraView style={StyleSheet.absoluteFill} facing="front" mode="video" ref={cameraRef} />
@@ -628,7 +537,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
 
             {mode === 'solo' && <View style={styles.segLabel}><Text style={styles.segLabelText}>YOU</Text></View>}
 
-            {/* Sync HUD — compact transparent pill, top-right, clear of the face */}
             {isRecording && mode === 'solo' && (
               <View style={styles.syncPill} pointerEvents="none">
                 <Text style={styles.syncPillLabel}>SYNC</Text>
@@ -636,12 +544,11 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
                   <Animated.View style={[styles.syncBarFill, { width: syncBarWidth, backgroundColor: syncBarColor }]} />
                 </View>
                 <Animated.Text style={[styles.syncPillValue, { color: syncBarColor, transform: [{ scale: scoreAnim }] }]}>
-                  {syncScore}%
+                  {`${syncScore}%`}
                 </Animated.Text>
               </View>
             )}
 
-            {/* Sync-event toast floats separately near the top */}
             {isRecording && mode === 'solo' && syncEvent && (
               <Animated.Text
                 pointerEvents="none"
@@ -655,9 +562,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
               </Animated.Text>
             )}
 
-            {/* 🆕 v4.0.9 — controls overlay ON the camera (UI only — NOT recorded).
-                recordAsync captures the camera feed, not the RN view tree, so these
-                buttons never appear in the saved duet even while on top of you. */}
             {mode === 'solo' && (
               <>
                 <View style={styles.bottomScrim} pointerEvents="none" />
@@ -693,7 +597,6 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
           </View>
         </Animated.View>
 
-        {/* Footer — only the live-duet "End" control needs flow layout now */}
         {duetLive && (
           <View style={styles.footer}>
             <TouchableOpacity style={styles.leaveBtn} onPress={exitDuet} activeOpacity={0.85}>
@@ -708,11 +611,9 @@ export const DuetCompose = ({ sheet, onClose, isDark, supabase, currentUser }) =
   );
 };
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  // 🔧 v4.0 — flex height + square bottom corners (full-bleed friendly)
-  container: { flex: 1, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' }, // minHeight applied via inline merge at the render call site — see useWindowDimensions above.
-  loadingScreen: { flex: 1, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 }, // minHeight applied via inline merge at the render call site.
+  container: { flex: 1, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' },
+  loadingScreen: { flex: 1, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 },
   loadingText: { color: '#FF006E', fontSize: 13, fontWeight: '600', letterSpacing: 0.8 },
   permText: { color: '#444', fontSize: 15, marginTop: 12, textAlign: 'center' },
 
@@ -738,7 +639,6 @@ const styles = StyleSheet.create({
   segLabel: { position: 'absolute', top: 10, left: 10, backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7, zIndex: 5 },
   segLabelText: { color: '#fff', fontSize: 8, fontWeight: '900', letterSpacing: 1.5 },
 
-  // 🆕 duet split + lobby
   duetSplit: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
   duetHalf: { flex: 1, height: '100%', backgroundColor: '#000' },
   duetWaiting: { justifyContent: 'center', alignItems: 'center' },
@@ -762,18 +662,15 @@ const styles = StyleSheet.create({
   syncBarBg: { width: 120, height: 4, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, marginTop: 6, overflow: 'hidden' },
   syncBarFill: { height: '100%', borderRadius: 2 },
   syncEvent: { fontSize: 12, fontWeight: '900', marginTop: 6, letterSpacing: 0.5 },
-  // 🆕 v4.0.9 — compact transparent sync pill (top-right) + floating event toast
   syncPill: { position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.32)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7 },
   syncPillLabel: { color: 'rgba(255,0,110,0.95)', fontSize: 8, fontWeight: '900', letterSpacing: 1.5 },
   syncPillBarBg: { width: 54, height: 5, backgroundColor: 'rgba(255,255,255,0.18)', borderRadius: 3, overflow: 'hidden' },
   syncPillValue: { fontSize: 14, fontWeight: '900', fontVariant: ['tabular-nums'], minWidth: 40, textAlign: 'right' },
   syncEventFloat: { position: 'absolute', top: 46, right: 12, fontSize: 13, fontWeight: '900', letterSpacing: 0.5, textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 4 },
-  // 🆕 v4.0.9 — bottom wash + docked controls over the camera
   bottomScrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, backgroundColor: 'rgba(5,5,7,0.45)' },
   fxOverlay: { position: 'absolute', left: 0, right: 0, bottom: 108 },
   recordDock: { position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center' },
 
-  // 🆕 FX panel
   fxPanel: { paddingTop: 8, paddingBottom: 2 },
   fxRow: { paddingHorizontal: 12, gap: 8 },
   fxChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16, borderWidth: 1, borderColor: '#252730', backgroundColor: 'rgba(255,255,255,0.04)' },
@@ -788,7 +685,6 @@ const styles = StyleSheet.create({
 
   footer: { paddingVertical: 16, alignItems: 'center', gap: 8 },
   recordRing: { width: 86, height: 86, borderRadius: 43, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
-  // 🔧 v4.0.9 — barely-there fill; white ring marks the button, you stay visible
   recordBtn: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(255,0,110,0.12)', borderWidth: 2.5, borderColor: 'rgba(255,255,255,0.92)', justifyContent: 'center', alignItems: 'center' },
   recordCore: { width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.85)' },
   recordingActive: { borderRadius: 18, backgroundColor: 'rgba(255,0,80,0.15)', borderColor: '#FF0050' },
@@ -802,7 +698,6 @@ const styles = StyleSheet.create({
   syncOverlayValue: { fontSize: 26, fontWeight: '900' },
   gradeBadge: { fontSize: 15, fontWeight: '900', letterSpacing: 0.3 },
 
-  // 🆕 caption + target
   captionInput: { color: '#fff', fontSize: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 14, marginHorizontal: 18, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10, minHeight: 44, maxHeight: 90, borderWidth: 1, borderColor: '#252730' },
   targetRow: { flexDirection: 'row', gap: 10, marginHorizontal: 18, marginTop: 10 },
   targetChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: 1, borderColor: '#252730' },
@@ -810,8 +705,14 @@ const styles = StyleSheet.create({
   targetText: { color: '#9A9AA8', fontSize: 13, fontWeight: '800' },
   targetTextOn: { color: '#fff' },
 
-  previewFooter: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 16, gap: 10 },
+  previewFooter: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 16, gap: 8 },
   retakeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 8, borderWidth: 1, borderColor: '#252730' },
+  saveBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 6, borderWidth: 1, borderColor: '#252730' },
+  durationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  durChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: '#252730' },
+  durChipOn: { backgroundColor: 'rgba(255,0,110,0.22)', borderColor: '#FF006E' },
+  durText: { color: '#666', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 },
+  durTextOn: { color: '#FF006E' },
   btnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
   postBtn: { flex: 1.4, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 22, gap: 8 },
   postBtnText: { fontSize: 15, fontWeight: '900' },

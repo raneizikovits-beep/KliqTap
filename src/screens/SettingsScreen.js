@@ -761,13 +761,28 @@ function PersonalInfoScreen({ profile, onSave, haptic }) {
   const [phone, setPhone] = useState(profile?.phone || '');
   const [gender, setGender] = useState(profile?.gender || '');
   const [bio, setBio]     = useState(profile?.bio || '');
+  const [isSaving, setIsSaving] = useState(false);
 
   const GENDERS = ['Male', 'Female', 'Other', 'Prefer not to say'];
 
-  const save = () => {
+  // [FIX CRITICAL — Engineering Audit] Was firing the "Saved" alert
+  // unconditionally, synchronously, right after calling onSave — regardless
+  // of whether onSave's underlying updateUser() call (see useAppStore.js)
+  // actually reached the backend or failed. Now awaits it and only claims
+  // success if it actually succeeded; same throw-on-failure contract as
+  // the account-deletion flow elsewhere in this file.
+  const save = async () => {
+    if (isSaving) return;
     haptic('medium');
-    onSave({ name: name.trim(), username: uname.trim().replace(/^@/, ''), email: email.trim(), phone: phone.trim(), gender, bio: bio.trim() });
-    CrossPlatformAlert.info({ title: 'Saved', message: 'Your personal information was updated.' });
+    setIsSaving(true);
+    try {
+      await Promise.resolve(onSave({ name: name.trim(), username: uname.trim().replace(/^@/, ''), email: email.trim(), phone: phone.trim(), gender, bio: bio.trim() }));
+      CrossPlatformAlert.info({ title: 'Saved', message: 'Your personal information was updated.' });
+    } catch (e) {
+      CrossPlatformAlert.info({ title: 'Save failed', message: e?.message || 'Your changes were NOT saved. Please try again.' });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -801,16 +816,39 @@ function SecurityScreen({ settings, toggle, haptic }) {
   const [conf, setConf] = useState('');
   const activity = Array.isArray(settings.loginActivity) ? settings.loginActivity : [];
 
-  const updatePassword = () => {
+  const [isUpdatingPw, setIsUpdatingPw] = useState(false);
+
+  const updatePassword = async () => {
     if (!next || next.length < 8) return CrossPlatformAlert.info({ title: 'Weak password', message: 'Use at least 8 characters.' });
     if (next !== conf) return CrossPlatformAlert.info({ title: 'Mismatch', message: 'New password and confirmation do not match.' });
     haptic('medium');
     const st = useAppStore.getState?.() || {};
+
+    // [FIX] Was firing changePassword without awaiting it, then showing
+    // "Password updated" unconditionally — including when changePassword
+    // doesn't exist at all (it's commented out / not wired to the backend
+    // yet, per the Persistence Note at the bottom of this file). That meant
+    // the button always claimed success, even when nothing happened or the
+    // real request failed silently. Now: honest "not available yet" if
+    // unwired, and the actual awaited result determines success/failure.
+    if (typeof st.changePassword !== 'function') {
+      CrossPlatformAlert.info({
+        title: 'Not available yet',
+        message: 'Password changes aren\u2019t wired up yet \u2014 contact support if you need to change your password.',
+      });
+      return;
+    }
+
+    setIsUpdatingPw(true);
     try {
-      if (typeof st.changePassword === 'function') st.changePassword(cur, next);
-    } catch (_) {}
-    setCur(''); setNext(''); setConf('');
-    CrossPlatformAlert.info({ title: 'Password updated', message: 'Your password has been changed.' });
+      await Promise.resolve(st.changePassword(cur, next));
+      setCur(''); setNext(''); setConf('');
+      CrossPlatformAlert.info({ title: 'Password updated', message: 'Your password has been changed.' });
+    } catch (e) {
+      CrossPlatformAlert.info({ title: 'Update failed', message: e?.message || 'Could not change your password. Please try again.' });
+    } finally {
+      setIsUpdatingPw(false);
+    }
   };
 
   return (
@@ -1326,6 +1364,8 @@ function DeleteAccountScreen({ user, onClose, haptic }) {
   const [typed, setTyped] = useState('');
   const armed = handle.length > 0 && typed.trim().replace(/^@/, '') === handle;
 
+  const [isDeleting, setIsDeleting] = useState(false);
+
   const doDelete = () => {
     if (!armed) return;
     CrossPlatformAlert.confirm({
@@ -1336,11 +1376,49 @@ function DeleteAccountScreen({ user, onClose, haptic }) {
       onConfirm: async () => {
         haptic('heavy');
         const st = useAppStore.getState?.() || {};
+
+        // [FIX] Was falling back to a silent st.logout() when deleteAccount
+        // doesn't exist (it's commented out / not wired to the backend yet,
+        // per the Persistence Note at the bottom of this file) — meaning a
+        // user who typed their username to confirm "permanent, irreversible
+        // deletion" would just get logged out, with their account fully
+        // intact on the server, believing it had been erased. That's a real
+        // trust/compliance problem, not just a UX rough edge. Now: if it's
+        // not wired, say so plainly and do NOT log the user out or close
+        // this screen, so nothing implies deletion happened.
+        if (typeof st.deleteAccount !== 'function') {
+          CrossPlatformAlert.info({
+            title: 'Not available yet',
+            message: 'Account deletion isn\u2019t wired up yet \u2014 your account has NOT been deleted. Please contact support to delete your account.',
+          });
+          return;
+        }
+
+        setIsDeleting(true);
         try {
-          if (typeof st.deleteAccount === 'function') await Promise.resolve(st.deleteAccount());
-          else if (typeof st.logout === 'function') st.logout();
-        } catch (_) {}
-        onClose && onClose();
+          await Promise.resolve(st.deleteAccount());
+          // [FIX CRITICAL — Engineering Audit] deleteAccount() only removes
+          // the app-side (Prisma) user record — users.controller.ts's own
+          // comment on the DELETE route already says so: "Prisma/app data
+          // only — not the Supabase Auth identity." Without this, the user
+          // walks away from a "permanently deleted" account while still
+          // holding a valid Supabase session — e.g. reopening the app could
+          // try to load a profile that no longer exists, or leave them
+          // looking "logged in" to an account that isn't there anymore.
+          // logout() (authSlice.js's logoutCleanup) is the same full
+          // session-clear the regular Log Out button uses — swallow any
+          // failure here so a session-clear hiccup never overshadows the
+          // fact that deletion itself already succeeded.
+          try { await Promise.resolve(st.logout && st.logout()); } catch (_) {}
+          onClose && onClose();
+        } catch (e) {
+          CrossPlatformAlert.info({
+            title: 'Deletion failed',
+            message: e?.message || 'Your account was NOT deleted. Please try again or contact support.',
+          });
+        } finally {
+          setIsDeleting(false);
+        }
       },
     });
   };
@@ -1436,11 +1514,44 @@ export default function SettingsScreen({ onClose, onNavigate }) {
 
   const setVal = useCallback((key, value) => { if (updateSetting) updateSetting(key, value); }, [updateSetting]);
 
-  const saveProfile = useCallback((patch) => {
+  // [FIX CRITICAL — Engineering Audit] Was fire-and-forget — didn't return
+  // or await st.updateUser's promise, so PersonalInfoScreen's save() had
+  // nothing to await/catch even if updateUser existed and could fail.
+  // Now returns the promise so the caller gets a real success/failure
+  // signal. updateUser itself was missing entirely until this same pass
+  // (see useAppStore.js) — this callback was silently falling through to
+  // updateSetting('profileOverrides', ...), a key not in the backend's
+  // allowedSettings whitelist, meaning it was dropped there too.
+  // [FIX CRITICAL — Engineering Audit, corrected] Earlier this pass added
+  // `updateUser` to useAppStore.js because saveProfile's fallback chain
+  // found nothing under that name. It turns out authSlice.js already had
+  // a real, working, MORE complete implementation under a different name
+  // — `updateUserProfile` — with optimistic update + rollback-on-failure,
+  // a post-save refetch, and correct ownership of `user` (which lives in
+  // authSlice.js, not the main store). The actual bug was a naming
+  // mismatch, not a missing implementation. `updateUser` in useAppStore.js
+  // has been removed — this is the one real mechanism now.
+  //
+  // Contract adapter: updateUserProfile resolves true/false rather than
+  // throwing, so this wraps it into the throw-on-failure shape
+  // PersonalInfoScreen.save() already expects. Note updateUserProfile
+  // shows its own success Toast (Android only) and failure Alert — on iOS
+  // there's no success feedback from it (this screen's own "Saved" alert
+  // covers that), and on web its plain Alert.alert() is a documented no-op
+  // (see CrossPlatformAlert's comment at the top of this file) so this
+  // screen's own failure alert is what web users actually see. A stray
+  // second alert on native failure is possible but harmless — not worth
+  // reaching into authSlice.js's already-tested function to suppress.
+  const saveProfile = useCallback(async (patch) => {
     const st = useAppStore.getState?.() || {};
-    if (typeof st.updateUser === 'function') st.updateUser(patch);
-    else if (typeof st.setUser === 'function') st.setUser({ ...(st.user || {}), ...patch });
-    else if (updateSetting) updateSetting('profileOverrides', { ...(st.userSettings?.profileOverrides || {}), ...patch });
+    if (typeof st.updateUserProfile === 'function') {
+      const ok = await st.updateUserProfile(patch);
+      if (!ok) throw new Error('Failed to save profile changes.');
+      return;
+    }
+    if (typeof st.setUser === 'function') return Promise.resolve(st.setUser({ ...(st.user || {}), ...patch }));
+    if (updateSetting) return Promise.resolve(updateSetting('profileOverrides', { ...(st.userSettings?.profileOverrides || {}), ...patch }));
+    throw new Error('No profile update method available.');
   }, [updateSetting]);
 
   const profile = useMemo(() => ({ ...(user || {}), ...(settings.profileOverrides || {}) }), [user, settings.profileOverrides]);
@@ -1633,8 +1744,15 @@ export default function SettingsScreen({ onClose, onNavigate }) {
 
           {/* Wellness */}
           <Section title="Wellness & Bio">
-            {R({ icon: 'leaf-outline', color: '#4CAF50', title: 'Supplement Reminders', subtitle: 'Spirulina, Moringa & Turmeric', hasSwitch: true, switchValue: settings.suppReminders, onSwitch: () => handleToggle('suppReminders') })}
-            {R({ icon: 'bicycle', color: '#FF9800', title: 'Rusi Macho 175cc', subtitle: 'Maintenance & Service Alerts', hasSwitch: true, switchValue: settings.motoReminders, onSwitch: () => handleToggle('motoReminders') })}
+            {/* [FIX] Was hardcoded to the developer's own personal details
+                ("Rusi Macho 175cc", "Spirulina, Moringa & Turmeric") — shown
+                as-is to every single user of the app. The underlying toggle
+                mechanism (settings.suppReminders / settings.motoReminders)
+                is real and already wired to the store — only the label text
+                is changed here, to something generic that makes sense for
+                any user. */}
+            {R({ icon: 'leaf-outline', color: '#4CAF50', title: 'Supplement Reminders', subtitle: 'Daily vitamin & supplement reminders', hasSwitch: true, switchValue: settings.suppReminders, onSwitch: () => handleToggle('suppReminders') })}
+            {R({ icon: 'bicycle', color: '#FF9800', title: 'Vehicle Maintenance', subtitle: 'Service & maintenance reminders', hasSwitch: true, switchValue: settings.motoReminders, onSwitch: () => handleToggle('motoReminders') })}
           </Section>
 
           {/* Preferences */}

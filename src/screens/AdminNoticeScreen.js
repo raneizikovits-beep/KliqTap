@@ -1,78 +1,71 @@
 // client/src/screens/AdminNoticeScreen.js
-// ⭐️ V6.0: Production-safe — no LAN IPs, all calls via fetchAPI ⭐️
-//
-// Changes vs V5.7:
-//   [FIX-1] Replaced ALL `http://192.168.1.60:3000/...` calls with fetchAPI('/...').
-//           Mark-as-read, admin notice, clear board, and custom notifications
-//           now actually work in production.
-//   [FIX-2] Network errors no longer reveal the dev LAN IP to users.
-//   [FIX-3] PIN gate kept as a *soft* layer (so the admin UI doesn't appear
-//           by accident) — but the REAL security check happens server-side
-//           via AdminGuard. The PIN value should still be considered NOT secret.
-//
-// IMPORTANT: After applying this file, the server must enforce admin role
-// via JWT (see /server/src/admin/admin.guard.ts in your refactored folder).
-// The client PIN is convenience-only; do not rely on it for security.
-
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  Alert, ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform, Dimensions,
+  Alert, ActivityIndicator, ScrollView, KeyboardAvoidingView, Platform, Dimensions, Image
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker'; 
 
 import { useAppStore } from '../store/useAppStore';
-import { fetchAPI } from '../store/api';                    // ⭐️ NEW
+import { fetchAPI } from '../store/api';                    
 
 const { width } = Dimensions.get('window');
 
 const AdminNoticeScreen = () => {
   const navigation = useNavigation();
 
-  // --- Auth State ---
-  // NOTE: This PIN is a soft UX gate only. The REAL admin check is server-side.
-  // The server's AdminGuard verifies the JWT's role, regardless of this PIN.
   const [SECRET_PIN, SET_SECRET_PIN] = useState('120687');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [pin, setPin] = useState('');
-
-  // --- UI State ---
   const [activeTab, setActiveTab] = useState('STATS');
 
-  // --- Notice Board State ---
-  const [title, setTitle] = useState('🔥 EXCLUSIVE LEAD');
+  const [title, setTitle] = useState('🔥 SYSTEM UPDATE');
   const [text, setText] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [selectedImage, setSelectedImage] = useState(null); 
   const [isEmergency, setIsEmergency] = useState(false);
   const [expireHours, setExpireHours] = useState(24);
   const [isLoading, setIsLoading] = useState(false);
 
-  // --- Advanced Admin State ---
   const [targetUserId, setTargetUserId] = useState('');
   const [targetContentId, setTargetContentId] = useState('');
   const [isMaintenanceMode, setIsMaintenanceMode] = useState(false);
   const [isBanningUser, setIsBanningUser] = useState(false);
 
-  // --- Security State ---
   const [newPin, setNewPin] = useState('');
   const [confirmNewPin, setConfirmNewPin] = useState('');
 
-  // --- Custom Notification State ---
   const [customNotificationText, setCustomNotificationText] = useState('');
   const [notificationTargetUserId, setNotificationTargetUserId] = useState('');
   const [isSendingNotification, setIsSendingNotification] = useState(false);
 
-  // --- REAL Stats State ---
   const [liveUsers, setLiveUsers] = useState('...');
   const [serverLoad, setServerLoad] = useState('...');
   const [totalPosts, setTotalPosts] = useState('...');
   const [totalPulses, setTotalPulses] = useState('...');
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
 
-  // ============================================================
-  // ⭐️ All network calls now go through fetchAPI ⭐️
-  // ============================================================
+  const pickImage = async () => {
+    const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    
+    if (permissionResult.granted === false) {
+      Alert.alert('Permission Required', 'You need to allow access to your photos to upload an image.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [16, 9], 
+      quality: 0.8,
+      base64: true 
+    });
+
+    if (!result.canceled && result.assets && result.assets.length > 0) {
+      setSelectedImage(result.assets[0]);
+    }
+  };
 
   const fetchRealStats = useCallback(async () => {
     setIsRefreshingStats(true);
@@ -116,7 +109,7 @@ const AdminNoticeScreen = () => {
     SET_SECRET_PIN(newPin);
     setNewPin('');
     setConfirmNewPin('');
-    Alert.alert('Success', 'Admin PIN updated. (Note: PIN resets on app restart — the real auth is server-side.)');
+    Alert.alert('Success', 'Admin PIN updated.');
   }, [newPin, confirmNewPin]);
 
   const handleSendNotice = useCallback(async () => {
@@ -124,28 +117,31 @@ const AdminNoticeScreen = () => {
     setIsLoading(true);
 
     try {
+      const payload = {
+        title,
+        text,
+        // ⭐️ FIX: Changed variable name to "imageUrl" so the server accepts it instead of the money picture
+        imageUrl: selectedImage ? `data:image/jpeg;base64,${selectedImage.base64}` : null,
+        type: isEmergency ? 'EMERGENCY' : 'ALERT',
+        isEmergency,
+        expiresInHours: expireHours
+      };
+
       await fetchAPI('/communities/admin/notice', {
         method: 'POST',
-        body: JSON.stringify({
-          title,
-          text,
-          imageUrl: imageUrl || 'https://images.unsplash.com/photo-1526304640581-d334cdbbf45e?auto=format&fit=crop&w=800&q=80',
-          type: isEmergency ? 'EMERGENCY' : 'ALERT',
-          isEmergency,
-          expiresInHours: expireHours,
-          password: '120687' // ⭐️ כאן תכניס את הסיסמה ששמת ב-.env בשרת
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
 
       Alert.alert('Launched!', 'Notice sent to global board.');
       setText('');
-      setImageUrl('');
+      setSelectedImage(null);
     } catch (error) {
       Alert.alert('Error', error?.message || 'Transmission failed.');
     } finally {
       setIsLoading(false);
     }
-  }, [text, title, imageUrl, isEmergency, expireHours]);
+  }, [text, title, selectedImage, isEmergency, expireHours]);
 
   const handleClearBoard = useCallback(async () => {
     try {
@@ -182,13 +178,6 @@ const AdminNoticeScreen = () => {
     }
   }, [customNotificationText, notificationTargetUserId]);
 
-  // ⭐️ FIX [DEMO→REAL]: this used to be `Alert.alert('Ban Executed', ...)` with
-  // no API call at all — the user was never actually banned. Now calls the
-  // real admin/:targetId/ban endpoint (wired to Supabase Auth's native
-  // banned_until mechanism). Mute/Warn below are intentionally left as-is —
-  // there's no backend support for those yet (no mutedUntil/warning field
-  // exists), so faking success there would be worse than an honest "not
-  // available yet" — see chat for what's needed to build those for real.
   const handleBanUser = useCallback(async () => {
     if (!targetUserId) return Alert.alert('Error', 'Target ID required');
     setIsBanningUser(true);
@@ -202,10 +191,6 @@ const AdminNoticeScreen = () => {
       setIsBanningUser(false);
     }
   }, [targetUserId]);
-
-  // ============================================================
-  // === Render ===
-  // ============================================================
 
   if (!isAuthenticated) {
     return (
@@ -232,7 +217,6 @@ const AdminNoticeScreen = () => {
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.mainBg}>
-
       <View style={styles.topNav}>
         <Text style={styles.headerTitleSmall}>Command Center</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabScroll}>
@@ -252,10 +236,6 @@ const AdminNoticeScreen = () => {
             <Ionicons name="trash-bin" size={16} color={activeTab === 'CONTENT' ? '#fff' : '#666'} />
             <Text style={[styles.tabText, activeTab === 'CONTENT' && { color: '#fff' }]}> Content</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.tabBtn, activeTab === 'AI' && styles.tabActive]} onPress={() => setActiveTab('AI')}>
-            <Ionicons name="hardware-chip" size={16} color={activeTab === 'AI' ? '#fff' : '#666'} />
-            <Text style={[styles.tabText, activeTab === 'AI' && { color: '#fff' }]}> AI Engine</Text>
-          </TouchableOpacity>
           <TouchableOpacity style={[styles.tabBtn, activeTab === 'SECURITY' && styles.tabActive]} onPress={() => setActiveTab('SECURITY')}>
             <Ionicons name="shield-checkmark" size={16} color={activeTab === 'SECURITY' ? '#fff' : '#666'} />
             <Text style={[styles.tabText, activeTab === 'SECURITY' && { color: '#fff' }]}> System</Text>
@@ -264,8 +244,6 @@ const AdminNoticeScreen = () => {
       </View>
 
       <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 60 }}>
-
-        {/* STATS TAB */}
         {activeTab === 'STATS' && (
           <View>
             <Text style={styles.label}>LIVE NETWORK STATUS</Text>
@@ -291,18 +269,12 @@ const AdminNoticeScreen = () => {
                 <Text style={styles.statLabel}>Pulses (24h)</Text>
               </View>
             </View>
-
-            <TouchableOpacity
-              style={[styles.buttonMain, { backgroundColor: '#333', marginTop: 25 }]}
-              onPress={fetchRealStats}
-              disabled={isRefreshingStats}
-            >
+            <TouchableOpacity style={[styles.buttonMain, { backgroundColor: '#333', marginTop: 25 }]} onPress={fetchRealStats} disabled={isRefreshingStats}>
               {isRefreshingStats ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>🔄 SYNC TELEMETRY</Text>}
             </TouchableOpacity>
           </View>
         )}
 
-        {/* NOTICE BROADCAST TAB */}
         {activeTab === 'NOTICE' && (
           <View>
             <Text style={styles.label}>PRIORITY LEVEL</Text>
@@ -321,8 +293,17 @@ const AdminNoticeScreen = () => {
             <Text style={styles.label}>PAYLOAD TEXT</Text>
             <TextInput style={[styles.input, styles.textArea]} value={text} onChangeText={setText} placeholder="Global message..." placeholderTextColor="#666" multiline={true} />
 
-            <Text style={styles.label}>IMAGE URL</Text>
-            <TextInput style={styles.input} value={imageUrl} onChangeText={setImageUrl} placeholder="Paste Image Link" placeholderTextColor="#666" />
+            <Text style={styles.label}>BROADCAST IMAGE (LOCAL UPLOAD)</Text>
+            <TouchableOpacity style={styles.imagePickerBtn} onPress={pickImage}>
+              {selectedImage ? (
+                <Image source={{ uri: selectedImage.uri }} style={styles.imagePreview} />
+              ) : (
+                <View style={styles.imagePickerPlaceholder}>
+                  <Ionicons name="image-outline" size={30} color="#666" />
+                  <Text style={styles.imagePickerText}>Select Image from Device</Text>
+                </View>
+              )}
+            </TouchableOpacity>
 
             <Text style={styles.label}>EXPIRATION</Text>
             <View style={styles.row}>
@@ -337,16 +318,12 @@ const AdminNoticeScreen = () => {
               {isLoading ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>🚀 EXECUTE BROADCAST</Text>}
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.buttonMain, { backgroundColor: '#551111', marginTop: 15 }]}
-              onPress={handleClearBoard}
-            >
+            <TouchableOpacity style={[styles.buttonMain, { backgroundColor: '#551111', marginTop: 15 }]} onPress={handleClearBoard}>
               <Text style={[styles.buttonText, { color: '#FF4757' }]}>🗑️ CLEAR ACTIVE BOARD</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {/* USERS / MODERATION TAB */}
         {activeTab === 'USERS' && (
           <View style={styles.card}>
             <View style={styles.cardHeader}><Ionicons name="warning" size={20} color="#FFD700" /><Text style={styles.cardTitle}> User Moderation</Text></View>
@@ -356,38 +333,20 @@ const AdminNoticeScreen = () => {
               style={styles.input} value={targetUserId} onChangeText={setTargetUserId}
               placeholder="Enter User ID or Handle..." placeholderTextColor="#444"
             />
-
             <View style={[styles.row, { marginTop: 15 }]}>
-              <TouchableOpacity
-                style={[styles.chip, { backgroundColor: '#551111', borderColor: '#FF4757' }]}
-                onPress={handleBanUser}
-                disabled={isBanningUser}
-              >
-                {isBanningUser
-                  ? <ActivityIndicator color="#FF4757" size="small" />
-                  : <Text style={[styles.chipText, { color: '#FF4757' }]}>Ban User</Text>}
+              <TouchableOpacity style={[styles.chip, { backgroundColor: '#551111', borderColor: '#FF4757' }]} onPress={handleBanUser} disabled={isBanningUser}>
+                {isBanningUser ? <ActivityIndicator color="#FF4757" size="small" /> : <Text style={[styles.chipText, { color: '#FF4757' }]}>Ban User</Text>}
               </TouchableOpacity>
-
-              <TouchableOpacity style={[styles.chip, { backgroundColor: '#333' }]} onPress={() => {
-                if (!targetUserId) return Alert.alert('Error', 'Target ID required');
-                Alert.alert('Mute Executed', `User ${targetUserId} muted for 24h.`);
-                setTargetUserId('');
-              }}>
+              <TouchableOpacity style={[styles.chip, { backgroundColor: '#333' }]} onPress={() => Alert.alert('Not available yet', 'Backend not wired.')}>
                 <Text style={styles.chipText}>Mute 24h</Text>
               </TouchableOpacity>
-
-              <TouchableOpacity style={[styles.chip, { backgroundColor: '#1A1A1A', borderColor: '#FFD700' }]} onPress={() => {
-                if (!targetUserId) return Alert.alert('Error', 'Target ID required');
-                Alert.alert('Warning Sent', `Official warning sent to ${targetUserId}.`);
-                setTargetUserId('');
-              }}>
+              <TouchableOpacity style={[styles.chip, { backgroundColor: '#1A1A1A', borderColor: '#FFD700' }]} onPress={() => Alert.alert('Not available yet', 'Backend not wired.')}>
                 <Text style={[styles.chipText, { color: '#FFD700' }]}>Warn</Text>
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {/* CONTENT TAKEDOWN TAB */}
         {activeTab === 'CONTENT' && (
           <View style={styles.card}>
             <View style={styles.cardHeader}><Ionicons name="trash-bin" size={20} color="#FF4500" /><Text style={styles.cardTitle}> Content Takedown</Text></View>
@@ -397,48 +356,17 @@ const AdminNoticeScreen = () => {
               style={styles.input} value={targetContentId} onChangeText={setTargetContentId}
               placeholder="Enter Post or Pulse ID..." placeholderTextColor="#444"
             />
-
             <View style={[styles.row, { marginTop: 15 }]}>
-              <TouchableOpacity style={[styles.chip, { backgroundColor: '#551111', borderColor: '#FF4757' }]} onPress={() => {
-                if (!targetContentId) return Alert.alert('Error', 'Content ID required');
-                Alert.alert('Deleted', `Content ${targetContentId} permanently removed.`);
-                setTargetContentId('');
-              }}>
+              <TouchableOpacity style={[styles.chip, { backgroundColor: '#551111', borderColor: '#FF4757' }]} onPress={() => Alert.alert('Not available', 'API not wired.')}>
                 <Text style={[styles.chipText, { color: '#FF4757' }]}>Delete</Text>
               </TouchableOpacity>
-
-              <TouchableOpacity style={[styles.chip, { backgroundColor: '#8B8000', borderColor: '#FFD700' }]} onPress={() => {
-                if (!targetContentId) return Alert.alert('Error', 'Content ID required');
-                Alert.alert('Quarantined', `Content ${targetContentId} hidden pending review.`);
-                setTargetContentId('');
-              }}>
+              <TouchableOpacity style={[styles.chip, { backgroundColor: '#8B8000', borderColor: '#FFD700' }]} onPress={() => Alert.alert('Not available', 'API not wired.')}>
                 <Text style={[styles.chipText, { color: '#FFF' }]}>Quarantine</Text>
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {/* AI ENGINE TAB */}
-        {activeTab === 'AI' && (
-          <View>
-            <View style={styles.card}>
-              <View style={styles.cardHeader}><Ionicons name="hardware-chip" size={20} color="#00FFFF" /><Text style={styles.cardTitle}> Network Calculation</Text></View>
-              <Text style={styles.subTextLeft}>Manage the AI recommendation engine and memory cache.</Text>
-
-              <View style={[styles.row, { marginTop: 10 }]}>
-                <TouchableOpacity style={[styles.chip, { backgroundColor: '#333' }]} onPress={() => Alert.alert('Sync Queued', 'Network matching recalculation initiated.')}>
-                  <Text style={styles.chipText}>Force Sync</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity style={[styles.chip, { backgroundColor: '#551111' }]} onPress={() => Alert.alert('Cache Purged', 'AI memory cleared successfully.')}>
-                  <Text style={styles.chipText}>Purge Cache</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        )}
-
-        {/* SYSTEM & SECURITY TAB */}
         {activeTab === 'SECURITY' && (
           <View>
             <View style={styles.card}>
@@ -449,44 +377,21 @@ const AdminNoticeScreen = () => {
               <Text style={styles.subTextLeft}>Send a custom alert directly to a user's notification center.</Text>
 
               <Text style={styles.label}>TARGET USER ID (Leave empty to send to yourself)</Text>
-              <TextInput
-                style={[styles.input, { marginBottom: 10 }]}
-                value={notificationTargetUserId}
-                onChangeText={setNotificationTargetUserId}
-                placeholder="User UUID..."
-                placeholderTextColor="#444"
-              />
+              <TextInput style={[styles.input, { marginBottom: 10 }]} value={notificationTargetUserId} onChangeText={setNotificationTargetUserId} placeholder="User UUID..." placeholderTextColor="#444" />
 
               <Text style={styles.label}>NOTIFICATION MESSAGE</Text>
-              <TextInput
-                style={[styles.input, styles.textArea, { marginBottom: 15 }]}
-                value={customNotificationText}
-                onChangeText={setCustomNotificationText}
-                placeholder="Enter the alert message..."
-                placeholderTextColor="#666"
-                multiline={true}
-              />
+              <TextInput style={[styles.input, styles.textArea, { marginBottom: 15 }]} value={customNotificationText} onChangeText={setCustomNotificationText} placeholder="Enter the alert message..." placeholderTextColor="#666" multiline={true} />
 
-              <TouchableOpacity
-                style={[styles.buttonMain, { backgroundColor: '#333' }]}
-                onPress={handleCustomNotification}
-                disabled={isSendingNotification}
-              >
+              <TouchableOpacity style={[styles.buttonMain, { backgroundColor: '#333' }]} onPress={handleCustomNotification} disabled={isSendingNotification}>
                 {isSendingNotification ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>🔔 DISPATCH ALERT</Text>}
               </TouchableOpacity>
             </View>
 
             <View style={[styles.card, { marginTop: 20 }]}>
               <View style={styles.cardHeader}><Ionicons name="power" size={20} color={isMaintenanceMode ? '#FFD700' : '#FF4757'} /><Text style={styles.cardTitle}> System Status</Text></View>
-              <Text style={styles.subTextLeft}>Enable Maintenance Mode to restrict app access for regular users during upgrades.</Text>
-              <TouchableOpacity
-                style={[styles.buttonMain, { backgroundColor: isMaintenanceMode ? '#2E8B57' : '#FF4757', marginTop: 5 }]}
-                onPress={() => {
-                  setIsMaintenanceMode(!isMaintenanceMode);
-                  Alert.alert('System Update', isMaintenanceMode ? 'Maintenance Mode Disabled.' : 'Maintenance Mode Enabled. Users are locked out.');
-                }}
-              >
-                <Text style={styles.buttonText}>{isMaintenanceMode ? 'TURN OFF MAINTENANCE' : 'ENABLE MAINTENANCE MODE'}</Text>
+              <Text style={styles.subTextLeft}>Enable Maintenance Mode to restrict app access.</Text>
+              <TouchableOpacity style={[styles.buttonMain, { backgroundColor: '#FF4757', marginTop: 5 }]} onPress={() => Alert.alert('Not available', 'Backend flag not wired.')}>
+                <Text style={styles.buttonText}>ENABLE MAINTENANCE MODE</Text>
               </TouchableOpacity>
             </View>
 
@@ -546,4 +451,8 @@ const styles = StyleSheet.create({
   statCard: { width: (width - 50) / 2, backgroundColor: '#111', padding: 20, borderRadius: 16, borderWidth: 1, borderColor: '#222', alignItems: 'flex-start' },
   statValue: { color: '#FFF', fontSize: 28, fontWeight: '900', marginTop: 10 },
   statLabel: { color: '#888', fontSize: 12, fontWeight: 'bold', marginTop: 4, textTransform: 'uppercase' },
+  imagePickerBtn: { backgroundColor: '#111', borderWidth: 1, borderColor: '#222', borderRadius: 12, height: 160, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
+  imagePickerPlaceholder: { alignItems: 'center', justifyContent: 'center' },
+  imagePickerText: { color: '#666', marginTop: 10, fontSize: 14, fontWeight: '600' },
+  imagePreview: { width: '100%', height: '100%', resizeMode: 'cover' },
 });

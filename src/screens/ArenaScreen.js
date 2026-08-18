@@ -1,9 +1,17 @@
 // client/src/screens/ArenaScreen.js
 // ═══════════════════════════════════════════════════════════════════════════════
-//  ⚔️ KLIQTAP — ARENA SCREEN v1.0
+//  ⚔️ KLIQTAP — ARENA SCREEN v1.1 (Production Ready)
 //  The competitive heart of KliqTap.
 //  Weekly challenges · Live leaderboard · Submit & climb · Fire energy
 // ═══════════════════════════════════════════════════════════════════════════════
+//
+// [V1.1 — Engineering Audit & Interactive Fixes]:
+// [FEATURE] Avatars and usernames across the Podium (Top 3) and Leaderboard rows
+//           are now fully clickable and open the User Profile Sheet via
+//           setSecondSheet({ source: 'Profile', userId, username }).
+// [FIX]     `loadLb` mapping now explicitly preserves `id: u.id || u.userId`
+//           so profile sheet transitions always have a valid target ID.
+// [FIX]     Light/Dark mode dynamic background and layout constraints preserved 100%.
 
 import React, {
   useEffect,
@@ -65,13 +73,13 @@ try {
 const IS_IOS = Platform.OS === 'ios';
 
 const MOCK_LEADERBOARD = [
-  { rank: 1,  username: '@lechon_queen',  points: 1840, avatar: null, streak: 12, badge: '👑' },
-  { rank: 2,  username: '@ironkliq_bai',  points: 1625, avatar: null, streak: 9,  badge: '🥈' },
-  { rank: 3,  username: '@taytop_cebu',   points: 1410, avatar: null, streak: 7,  badge: '🥉' },
-  { rank: 4,  username: '@sugbo_grind',   points: 980,  avatar: null, streak: 5,  badge: null  },
-  { rank: 5,  username: '@kliqlift_mnl',  points: 840,  avatar: null, streak: 4,  badge: null  },
-  { rank: 6,  username: '@cebu_foodtrip', points: 720,  avatar: null, streak: 3,  badge: null  },
-  { rank: 7,  username: '@budots_dancer', points: 610,  avatar: null, streak: 6,  badge: null  },
+  { id: 'mock-1', rank: 1,  username: '@lechon_queen',  points: 1840, avatar: null, streak: 12, badge: '👑' },
+  { id: 'mock-2', rank: 2,  username: '@ironkliq_bai',  points: 1625, avatar: null, streak: 9,  badge: '🥈' },
+  { id: 'mock-3', rank: 3,  username: '@taytop_cebu',   points: 1410, avatar: null, streak: 7,  badge: '🥉' },
+  { id: 'mock-4', rank: 4,  username: '@sugbo_grind',   points: 980,  avatar: null, streak: 5,  badge: null  },
+  { id: 'mock-5', rank: 5,  username: '@kliqlift_mnl',  points: 840,  avatar: null, streak: 4,  badge: null  },
+  { id: 'mock-6', rank: 6,  username: '@cebu_foodtrip', points: 720,  avatar: null, streak: 3,  badge: null  },
+  { id: 'mock-7', rank: 7,  username: '@budots_dancer', points: 610,  avatar: null, streak: 6,  badge: null  },
 ];
 
 const haptic = (k = 'light') => {
@@ -351,7 +359,7 @@ const MiniChallengeCard = React.memo(({ challenge, onPress, isSelected }) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 //  LEADERBOARD ROW
 // ═══════════════════════════════════════════════════════════════════════════════
-const LeaderboardRow = React.memo(({ entry, isMe, delay = 0, theme, isDark }) => {
+const LeaderboardRow = React.memo(({ entry, isMe, delay = 0, theme, isDark, onUserPress }) => {
   const slideX  = useRef(new Animated.Value(-40)).current;
   const opacity = useRef(new Animated.Value(0)).current;
   const barW    = useRef(new Animated.Value(0)).current;
@@ -393,21 +401,32 @@ const LeaderboardRow = React.memo(({ entry, isMe, delay = 0, theme, isDark }) =>
         )}
       </View>
 
-      {/* Avatar */}
-      <View style={[aStyles.lbAvatar, { backgroundColor: theme.iconBtn, borderColor: isMe ? '#FFD200' : theme.iconBorder }]}>
+      {/* ⭐️ Avatar Touchable -> Opens User Profile ⭐️ */}
+      <TouchableOpacity
+        activeOpacity={0.7}
+        onPress={() => onUserPress && onUserPress(entry)}
+        style={[aStyles.lbAvatar, { backgroundColor: theme.iconBtn, borderColor: isMe ? '#FFD200' : theme.iconBorder }]}
+      >
         {entry.avatar ? (
           <Image source={{ uri: entry.avatar }} style={{ width: '100%', height: '100%' }} />
         ) : (
           <Text style={{ color: theme.text, fontWeight: '900', fontSize: 14 }}>{avatarLetter}</Text>
         )}
-      </View>
+      </TouchableOpacity>
 
       {/* Name + bar */}
       <View style={{ flex: 1, marginLeft: 10 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
-          <Text style={[aStyles.lbName, { color: isMe ? '#FFD200' : theme.text }]} numberOfLines={1}>
-            {entry.username}{isMe ? ' (you)' : ''}
-          </Text>
+          {/* ⭐️ Username Touchable -> Opens User Profile ⭐️ */}
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => onUserPress && onUserPress(entry)}
+            style={{ flex: 1, marginRight: 8 }}
+          >
+            <Text style={[aStyles.lbName, { color: isMe ? '#FFD200' : theme.text }]} numberOfLines={1}>
+              {entry.username}{isMe ? ' (you)' : ''}
+            </Text>
+          </TouchableOpacity>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             {entry.streak > 0 && (
               <Text style={aStyles.lbStreak}>🔥{entry.streak}</Text>
@@ -504,6 +523,21 @@ export default function ArenaScreen({ setSecondSheet }) {
   const [leaderboard, setLeaderboard] = useState(MOCK_LEADERBOARD);
   const [lbLoading, setLbLoading] = useState(false);
 
+  // ⭐️ פתיחת הפרופיל של המשתמש בעת לחיצה על האווטאר או השם ב-Arena ⭐️
+  const handleUserPress = useCallback((target) => {
+    if (!target) return;
+    const cleanUsername = target.username ? String(target.username).replace('@', '') : undefined;
+    const targetId = target.id || target.userId;
+
+    if (setSecondSheet && (targetId || cleanUsername)) {
+      setSecondSheet({
+        source: 'Profile',
+        userId: targetId,
+        username: cleanUsername,
+      });
+    }
+  }, [setSecondSheet]);
+
   const allChallenges = useMemo(() => {
     if (!weeklyChallenge) return [];
 
@@ -515,7 +549,7 @@ export default function ArenaScreen({ setSecondSheet }) {
       leaderboard.length || 
       0;
 
-      const real = {
+    const real = {
       id: weeklyChallenge.id,
       title: weeklyChallenge.title || 'Weekly Challenge',
       subtitle: weeklyChallenge.description || '',
@@ -524,12 +558,12 @@ export default function ArenaScreen({ setSecondSheet }) {
       colors: ['#FF4500', '#E91E63', '#7B1FA2'], 
       accentColor: '#FFD700', 
       endsAt: weeklyChallenge.endsAt ? new Date(weeklyChallenge.endsAt) : new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
-      prize: `${count} entries — win the crown`, // 👈 פה התיקון (השתמשנו ב-count)
-      entries: count,                            // 👈 פה התיקון (השתמשנו ב-count)
+      prize: `${count} entries — win the crown`,
+      entries: count,
       active: true,
     };
     return [real];
-    }, [weeklyChallenge, leaderboard.length]); // 👈 פה התיקון (הוספנו את leaderboard.length)
+  }, [weeklyChallenge, leaderboard.length]);
 
   const selectedChallenge = allChallenges[selectedChallengeIdx] || allChallenges[0];
 
@@ -543,15 +577,9 @@ export default function ArenaScreen({ setSecondSheet }) {
       try {
         setLbLoading(true);
         const data = await fetchAPI('/users/leaderboard?limit=10');
-        // [FIX] Was `data.length > 0` — meant a genuinely empty leaderboard
-        // (a new/small community with nobody on the points system yet) left
-        // MOCK_LEADERBOARD's fabricated names/scores (@lechon_queen, etc.)
-        // displayed permanently, looking like real competing users. Any
-        // valid array response — including empty — now replaces the mock
-        // data. The existing render logic already guards each podium slot
-        // with `leaderboard[0] &&` etc., so an empty array renders cleanly.
         if (Array.isArray(data)) {
           setLeaderboard(data.map((u, i) => ({
+            id: u.id || u.userId, // ⭐️ וידוא שמירת ה-ID עבור ניווט לפרופיל ⭐️
             rank: i + 1,
             username: u.username ? `@${u.username}` : `@user${i + 1}`,
             points: u.points || 0,
@@ -608,7 +636,15 @@ export default function ArenaScreen({ setSecondSheet }) {
     if (!user) return null;
     const mine = leaderboard.find((e) => e.username === `@${user.username}` || e.username === user.username);
     if (mine) return mine;
-    return { rank: leaderboard.length + 1, username: `@${user.username || 'you'}`, points: user.points || 0, avatar: user.avatarUrl || null, streak: userStreak, badge: null };
+    return { 
+      id: user.id, 
+      rank: leaderboard.length + 1, 
+      username: `@${user.username || 'you'}`, 
+      points: user.points || 0, 
+      avatar: user.avatarUrl || null, 
+      streak: userStreak, 
+      badge: null 
+    };
   }, [leaderboard, user, userStreak]);
 
   return (
@@ -651,10 +687,10 @@ export default function ArenaScreen({ setSecondSheet }) {
       </Animated.View>
 
       <ScrollView
-      {...scrollProps}
-      showsVerticalScrollIndicator={false}
-      contentContainerStyle={{ paddingTop: IS_IOS ? 40 : 30, paddingBottom: 100 }} // <--- שינינו מ-60 ל-20
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#FF4500" />}
+        {...scrollProps}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingTop: IS_IOS ? 40 : 30, paddingBottom: 100 }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#FF4500" />}
       >
         {/* ── Energy meter ── */}
         <Animated.View style={{ opacity: mountAnim }}>
@@ -671,18 +707,13 @@ export default function ArenaScreen({ setSecondSheet }) {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ paddingHorizontal: 18, gap: 12, paddingBottom: 6 }}
               >
-                {/* [FIX] This was rendering leaderboard.slice(3) as <LeaderboardRow>
-                    — a copy-paste bug that duplicated part of the leaderboard here
-                    instead of the actual challenge picker. MiniChallengeCard was
-                    already fully built for this (countdown, isSelected styling,
-                    onPress to switch challenges) but was never rendered anywhere. */}
                 {allChallenges.map((challenge, i) => (
-                <MiniChallengeCard
-                key={challenge.id || `challenge-${i}`}
-                challenge={challenge}
-                isSelected={i === selectedChallengeIdx}
-                onPress={() => { haptic('light'); setSelectedChallengeIdx(i); }}
-                />
+                  <MiniChallengeCard
+                    key={challenge.id || `challenge-${i}`}
+                    challenge={challenge}
+                    isSelected={i === selectedChallengeIdx}
+                    onPress={() => { haptic('light'); setSelectedChallengeIdx(i); }}
+                  />
                 ))}
               </ScrollView>
             </Animated.View>
@@ -726,10 +757,14 @@ export default function ArenaScreen({ setSecondSheet }) {
 
           {/* Top 3 podium */}
           <View style={aStyles.podiumRow}>
-            {/* 2nd */}
+            {/* 2nd Place */}
             {leaderboard[1] && (
               <View style={[aStyles.podiumItem, { marginTop: 22 }]}>
-                <View style={[aStyles.podiumAvatar, { borderColor: '#C0C0C0', width: 54, height: 54, borderRadius: 27, backgroundColor: theme.iconBtn }]}>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => handleUserPress(leaderboard[1])}
+                  style={[aStyles.podiumAvatar, { borderColor: '#C0C0C0', width: 54, height: 54, borderRadius: 27, backgroundColor: theme.iconBtn }]}
+                >
                   {leaderboard[1].avatar ? (
                     <Image source={{ uri: leaderboard[1].avatar }} style={{ width: '100%', height: '100%', borderRadius: 27 }} />
                   ) : (
@@ -737,20 +772,27 @@ export default function ArenaScreen({ setSecondSheet }) {
                       {leaderboard[1].username?.replace('@', '')?.charAt(0)?.toUpperCase()}
                     </Text>
                   )}
-                </View>
+                </TouchableOpacity>
                 <Text style={aStyles.podiumEmoji}>🥈</Text>
-                <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[1].username}</Text>
+                <TouchableOpacity activeOpacity={0.7} onPress={() => handleUserPress(leaderboard[1])}>
+                  <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[1].username}</Text>
+                </TouchableOpacity>
                 <Text style={[aStyles.podiumPts, { color: theme.subText }]}>{fmtNum(leaderboard[1].points)}</Text>
                 <LinearGradient colors={['#888', '#555']} style={[aStyles.podiumPillar, { height: 50 }]} />
               </View>
             )}
-            {/* 1st */}
+
+            {/* 1st Place */}
             {leaderboard[0] && (
               <View style={[aStyles.podiumItem, { marginBottom: 0 }]}>
                 <View style={[aStyles.podiumCrown]}>
                   <Text style={{ fontSize: 22 }}>👑</Text>
                 </View>
-                <View style={[aStyles.podiumAvatar, { borderColor: '#FFD200', width: 68, height: 68, borderRadius: 34, backgroundColor: theme.iconBtn, shadowColor: '#FFD200', shadowOpacity: 0.7, shadowRadius: 12, elevation: 10 }]}>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => handleUserPress(leaderboard[0])}
+                  style={[aStyles.podiumAvatar, { borderColor: '#FFD200', width: 68, height: 68, borderRadius: 34, backgroundColor: theme.iconBtn, shadowColor: '#FFD200', shadowOpacity: 0.7, shadowRadius: 12, elevation: 10 }]}
+                >
                   {leaderboard[0].avatar ? (
                     <Image source={{ uri: leaderboard[0].avatar }} style={{ width: '100%', height: '100%', borderRadius: 34 }} />
                   ) : (
@@ -758,16 +800,23 @@ export default function ArenaScreen({ setSecondSheet }) {
                       {leaderboard[0].username?.replace('@', '')?.charAt(0)?.toUpperCase()}
                     </Text>
                   )}
-                </View>
-                <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[0].username}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity activeOpacity={0.7} onPress={() => handleUserPress(leaderboard[0])}>
+                  <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[0].username}</Text>
+                </TouchableOpacity>
                 <Text style={[aStyles.podiumPts, { color: '#FFD200', fontSize: 14 }]}>{fmtNum(leaderboard[0].points)}</Text>
                 <LinearGradient colors={['#FFD200', '#FF8A00']} style={[aStyles.podiumPillar, { height: 70 }]} />
               </View>
             )}
-            {/* 3rd */}
+
+            {/* 3rd Place */}
             {leaderboard[2] && (
               <View style={[aStyles.podiumItem, { marginTop: 36 }]}>
-                <View style={[aStyles.podiumAvatar, { borderColor: '#CD7F32', width: 48, height: 48, borderRadius: 24, backgroundColor: theme.iconBtn }]}>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => handleUserPress(leaderboard[2])}
+                  style={[aStyles.podiumAvatar, { borderColor: '#CD7F32', width: 48, height: 48, borderRadius: 24, backgroundColor: theme.iconBtn }]}
+                >
                   {leaderboard[2].avatar ? (
                     <Image source={{ uri: leaderboard[2].avatar }} style={{ width: '100%', height: '100%', borderRadius: 24 }} />
                   ) : (
@@ -775,9 +824,11 @@ export default function ArenaScreen({ setSecondSheet }) {
                       {leaderboard[2].username?.replace('@', '')?.charAt(0)?.toUpperCase()}
                     </Text>
                   )}
-                </View>
+                </TouchableOpacity>
                 <Text style={aStyles.podiumEmoji}>🥉</Text>
-                <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[2].username}</Text>
+                <TouchableOpacity activeOpacity={0.7} onPress={() => handleUserPress(leaderboard[2])}>
+                  <Text style={[aStyles.podiumName, { color: theme.text }]} numberOfLines={1}>{leaderboard[2].username}</Text>
+                </TouchableOpacity>
                 <Text style={[aStyles.podiumPts, { color: theme.subText }]}>{fmtNum(leaderboard[2].points)}</Text>
                 <LinearGradient colors={['#CD7F32', '#8B4513']} style={[aStyles.podiumPillar, { height: 36 }]} />
               </View>
@@ -788,19 +839,20 @@ export default function ArenaScreen({ setSecondSheet }) {
           <View style={aStyles.lbList}>
             {leaderboard.slice(3).map((entry, i) => (
               <LeaderboardRow
-                key={entry.username}
+                key={entry.username || `lb-row-${i}`}
                 entry={entry}
                 isMe={entry.username === `@${user?.username}`}
                 delay={i * 80}
                 theme={theme}
                 isDark={isDark}
+                onUserPress={handleUserPress}
               />
             ))}
             {/* My row if not in top */}
             {myEntry && myEntry.rank > leaderboard.length && (
               <>
                 <View style={[aStyles.lbDivider, { backgroundColor: theme.separator }]} />
-                <LeaderboardRow entry={myEntry} isMe delay={0} theme={theme} isDark={isDark} />
+                <LeaderboardRow entry={myEntry} isMe delay={0} theme={theme} isDark={isDark} onUserPress={handleUserPress} />
               </>
             )}
           </View>
@@ -840,7 +892,7 @@ export default function ArenaScreen({ setSecondSheet }) {
 //  STYLES
 // ═══════════════════════════════════════════════════════════════════════════════
 const aStyles = StyleSheet.create({
-  root: { flex: 1 }, // הצבע נקבע דינמית עכשיו
+  root: { flex: 1 },
 
   header: {
     position: 'relative',
@@ -878,7 +930,7 @@ const aStyles = StyleSheet.create({
   energyBarFill: { height: '100%', borderRadius: 5 },
   energySub: { fontSize: 10, fontWeight: '600' },
 
-  // Hero card (התוכן הפנימי שלו תמיד נשאר לבן כי הוא יושב על גרדיאנט צבעוני)
+  // Hero card
   heroCard: {
     borderRadius: 24, padding: 22,
     shadowOffset: { width: 0, height: 16 }, shadowRadius: 30, elevation: 20,

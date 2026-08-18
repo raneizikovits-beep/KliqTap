@@ -60,6 +60,24 @@ export async function fetchPostShares(postId) {
     return fetchAPI(`/posts/${postId}/shares`);
 }
 
+// ⭐️ [FIX] היו חסרות לגמרי — socialSlice.toggleCommentLike קרא להן אבל הן
+// מעולם לא היו קיימות כאן, אז כל לייק על תגובה זרק שגיאה בשקט (נבלעה ע"י
+// catch ריק) ומעולם לא הגיע לשרת. הנתיב נבנה לפי אותו pattern בדיוק כמו
+// likePost/unlikePost למעלה, על גבי צורת ה-URL /posts/comment/:id שכבר
+// משמשת את editComment/deleteComment למטה — כדאי לוודא מול ה-controller
+// בשרת שזה אכן הנתיב הנכון.
+export async function likeComment(commentId, vibe = null) {
+    const options = { method: 'POST' };
+    if (vibe) {
+        options.body = JSON.stringify({ vibe });
+    }
+    return fetchAPI(`/posts/comment/${commentId}/like`, options);
+}
+
+export async function unlikeComment(commentId) {
+    return fetchAPI(`/posts/comment/${commentId}/unlike`, { method: 'POST' });
+}
+
 // ⭐️ הפונקציה החדשה לרישום שיתוף ⭐️
 export async function trackPostShare(postId) {
     return fetchAPI(`/posts/${postId}/share`, { method: 'POST' });
@@ -174,16 +192,23 @@ export async function searchGlobal(query) {
 // --- COMMENT ACTIONS ---
 // ====================================================
 
-export async function addComment(postId, text, imageUri = null) {
+// ⭐️ [FIX] נוסף replyToId (4ה פרמטר) — socialSlice.createComment כבר שלח אותו
+// כפרמטר רביעי, אבל כאן זה היה מוגדר עם 3 פרמטרים בלבד, אז ה-replyToId
+// פשוט נזרק בשקט ולא הגיע לשרת אף פעם. תגובות "reply" הוצגו נכון ב-UI
+// (אופטימית, מקומית) אבל אחרי רענון מהשרת קשר ה-reply היה נעלם.
+export async function addComment(postId, text, imageUri = null, replyToId = null) {
     if (!imageUri) {
+        const body = { text: text || '' };
+        if (replyToId) body.replyToId = String(replyToId);
         return fetchAPI(`/posts/${postId}/comment`, {
             method: 'POST',
-            body: JSON.stringify({ text: text || '' }),
+            body: JSON.stringify(body),
         });
     }
 
     const formData = new FormData();
     if (text) formData.append('text', text);
+    if (replyToId) formData.append('replyToId', String(replyToId));
     await appendMediaToFormData(formData, 'image', imageUri, 'comment.jpg');
     return fetchAPI(`/posts/${postId}/comment`, { method: 'POST', body: formData });
 }

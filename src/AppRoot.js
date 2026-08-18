@@ -1,12 +1,5 @@
 // client/src/AppRoot.js
-// ✅ V3.0 ENTERPRISE PRODUCTION: Strict Session-Based Permissions & Clean Architecture
-// Fixes:
-//   [BUG-1] Microphone permission guard before roulette/audio call
-//   [BUG-2] PanResponder disabled on web to prevent scrolling conflicts
-//   [BUG-3] IncomingCall modal wired to global store
-//   [BUG-4] CRITICAL FIX: "Infinite Prompt Loop" completely resolved via Module-Level Session Memory.
-//   [BUG-5] Web Fallback added for Linking.openSettings() to prevent Web crashes.
-//   [BUG-6] Strict dependency array handling to prevent React from re-triggering GPS fetches.
+// ✅ V3.5 PRODUCTION: Fixed Temporal Dead Zone (TDZ) for Web & Mobile Production Builds
 
 import React, {
   useState,
@@ -32,7 +25,6 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { StatusBar } from "expo-status-bar";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
-import { requestRecordingPermissionsAsync } from "expo-audio";
 import { Ionicons } from "@expo/vector-icons";
 import { useShallow } from "zustand/react/shallow";
 
@@ -56,19 +48,12 @@ import OnboardingScreen from "./screens/OnboardingScreen";
 import AppModals from "./components/AppModals";
 import LiveRoomScreen from "./screens/LiveRoomScreen";
 import GoLiveScreen from "./screens/GoLiveScreen";
+import RandomLiveRoom from "./screens/RandomLiveRoom";
 import { useWebScrollFix } from "./hooks/useWebScrollFix";
 import { registerNavCallback, unregisterNavCallback } from "./navigation/NotificationNavBridge";
 
-// ─────────────────────────────────────────────
-// 🛡️ Enterprise State: Session Memory
-// משתנה זה חי מחוץ לקומפוננטה. הוא מתאפס רק כשהאפליקציה נסגרת לחלוטין (Hard Close)
-// או בעת פעולת התנתקות יזומה. זה מה שמונע את ה"חפירה" על המיקום לנצח.
-// ─────────────────────────────────────────────
 let hasPromptedLocationThisSession = false;
 
-// ─────────────────────────────────────────────
-// Constants
-// ─────────────────────────────────────────────
 const APP_NAME_DISPLAY = Data.APP_NAME || "KliqTap";
 const DELETION_URL = "https://www.kliq-tap.com/privacy/account-deletion-request";
 
@@ -97,9 +82,6 @@ const DEFAULT_GROUP_FORM = {
   location: "",
 };
 
-// ─────────────────────────────────────────────
-// Module-level handler 
-// ─────────────────────────────────────────────
 const handleAccountDeletionRequest = () => {
   Alert.alert(
     "Delete Account & Data",
@@ -118,9 +100,6 @@ const handleAccountDeletionRequest = () => {
   );
 };
 
-// ─────────────────────────────────────────────
-// Sub-components
-// ─────────────────────────────────────────────
 const SplashScreen = ({ isDark, message }) => (
   <View
     style={[
@@ -140,9 +119,6 @@ const SplashScreen = ({ isDark, message }) => (
 );
 
 const SpeedDialBackdrop = ({ onPress }) => {
-  // 🆕 FIX: width/height now come from the reactive hook instead of a
-  // module-load-time Dimensions.get() snapshot, so the backdrop stays
-  // correctly sized after device rotation or a web window resize.
   const { width, height } = useWindowDimensions();
   return (
     <TouchableOpacity
@@ -161,9 +137,6 @@ const StatusPopup = ({ color, textColor, message }) => (
   </View>
 );
 
-// ─────────────────────────────────────────────
-// Main Component
-// ─────────────────────────────────────────────
 export default function AppRoot() {
   const {
     user,
@@ -209,6 +182,7 @@ export default function AppRoot() {
     settings,
     matchModalOpen,
     setMatchModalOpen,
+    findVoiceRouletteMatch,
   } = useAppStore(
     useShallow((state) => ({
       user:                  state.user,
@@ -254,6 +228,7 @@ export default function AppRoot() {
       settings:              state.userSettings   || {},
       matchModalOpen:        state.matchModalOpen,
       setMatchModalOpen:     state.setMatchModalOpen,
+      findVoiceRouletteMatch: state.findVoiceRouletteMatch,
     }))
   );
 
@@ -294,6 +269,16 @@ export default function AppRoot() {
   const [currentLiveZone, setCurrentLiveZone] = useState(null);
   const [isHostLive, setIsHostLive] = useState(false); 
   const [goLiveOpen, setGoLiveOpen] = useState(false); 
+  const [isRandomLiveOpen, setIsRandomLiveOpen] = useState(false);
+  const [isSpeedDialOpen, setIsSpeedDialOpen] = useState(false);
+  const [voiceOptionsOpen, setVoiceOptionsOpen] = useState(false);
+  const [isVibeCheckOpen, setIsVibeCheckOpen] = useState(false);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [vibeCheckKey, setVibeCheckKey]       = useState("cam-init");
+
+  // ⭐️ FIX: Define UI callbacks FIRST before referencing them in other hooks
+  const toggleSpeedDial = useCallback(() => setIsSpeedDialOpen((p) => !p), []);
+  const closeSpeedDial  = useCallback(() => setIsSpeedDialOpen(false), []);
 
   const handleOpenLive = useCallback(() => {
     setGoLiveOpen(true);
@@ -312,13 +297,12 @@ export default function AppRoot() {
     setIsHostLive(false);
   }, []);
 
-  const [isSpeedDialOpen, setIsSpeedDialOpen] = useState(false);
-  const [isVibeCheckOpen, setIsVibeCheckOpen] = useState(false);
-  const [isUploadingFile, setIsUploadingFile] = useState(false);
-  const [vibeCheckKey, setVibeCheckKey]       = useState("cam-init");
-
-  const toggleSpeedDial = useCallback(() => setIsSpeedDialOpen((p) => !p), []);
-  const closeSpeedDial  = useCallback(() => setIsSpeedDialOpen(false), []);
+  const handleOpenRandomLive = useCallback(() => {
+    closeSpeedDial();
+    setVoiceOptionsOpen(false);
+    setIsRandomLiveOpen(true);
+    award?.("Random Live");
+  }, [closeSpeedDial, award]);
 
   const pan       = useRef(new Animated.ValueXY()).current;
   const panOffset = useRef({ x: 0, y: 0 }).current;
@@ -343,9 +327,6 @@ export default function AppRoot() {
     initialize();
   }, [initialize]);
 
-  // ─────────────────────────────────────────────────────────────────
-  // 🛡️ Enterprise Location Fix: Smart Session-Based Mechanism
-  // ─────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!user) {
       hasPromptedLocationThisSession = false;
@@ -421,7 +402,6 @@ export default function AppRoot() {
     initEnterpriseLocation();
   }, [user?.id]);
 
-
   useEffect(() => {
     if (!triggerOpenProfile) return;
     setSheets((s) => ({ ...s, second: { source: "Profile", userId: triggerOpenProfile } }));
@@ -444,7 +424,7 @@ export default function AppRoot() {
     });
 
     return () => unregisterNavCallback();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [closeSpeedDial]);
 
   const handleAiSubmit = useCallback(
     async (promptOverride) => {
@@ -503,7 +483,7 @@ export default function AppRoot() {
         setPulseCreateOpen(true);
       }
     },
-    [postCreateOpen, setPulseCreateOpen, setPulseImageUri, setPostImageUri, setPostCreateOpen]
+    [postCreateOpen, setPulseCreateOpen, setPulseImageUri, setPostImageUri]
   );
 
   const handleImagePickForGenericUpload = useCallback(async () => {
@@ -575,7 +555,7 @@ export default function AppRoot() {
     if (!name.trim() || !desc.trim() || !category.trim() || isCreatingGroup) return;
 
     if (mountedRef.current) setIsCreatingGroup(true);
-    const payload = { name, description: desc, category, privacy };
+    const payload = { name: name.trim(), description: desc.trim(), category, privacy };
     if (location.trim()) payload.location = location.trim();
 
     try {
@@ -591,37 +571,29 @@ export default function AppRoot() {
     }
   }, [groupForm, isCreatingGroup, createGroup, award]);
 
+  const [isStreamRouletteLoading, setIsStreamRouletteLoading] = useState(false);
+
   const handleStreamRouletteStart = useCallback(async () => {
     closeSpeedDial();
-
+    if (isStreamRouletteLoading) return;
+    setIsStreamRouletteLoading(true);
     try {
-      const { status } = await requestRecordingPermissionsAsync();
-      if (status !== "granted") {
-        Alert.alert("Microphone Required", "KliqTap needs microphone access to join the Live Audio Room.");
-        return;
+      const match = findStreamRouletteMatch ? await findStreamRouletteMatch() : null;
+      if (match) {
+        setCurrentLiveZone(match);
+        setIsHostLive(false);
+        setLiveModalOpen(true);
+        award?.("Stream Roulette");
+      } else {
+        Alert.alert("No one's live right now", "Try again in a moment, or go live yourself!");
       }
-    } catch (error) {
-      if (__DEV__) console.error("[AppRoot] Audio permission error:", error);
-      return;
-    }
-
-    if (currentCallId) {
-      setVoiceModalOpen(true);
-      return;
-    }
-
-    const rouletteRoomId = "ROULETTE_" + Date.now();
-    if (setCurrentCallId) setCurrentCallId(rouletteRoomId);
-    setVoiceModalOpen(true);
-
-    try {
-      if (findStreamRouletteMatch) await findStreamRouletteMatch();
     } catch (e) {
       if (__DEV__) console.error("[AppRoot] findStreamRouletteMatch error:", e);
+      Alert.alert("Couldn't find a live stream", "Please try again.");
+    } finally {
+      if (mountedRef.current) setIsStreamRouletteLoading(false);
     }
-
-    award("Roulette Call");
-  }, [closeSpeedDial, currentCallId, setCurrentCallId, findStreamRouletteMatch, award]);
+  }, [closeSpeedDial, isStreamRouletteLoading, findStreamRouletteMatch, setCurrentLiveZone, setIsHostLive, setLiveModalOpen, award]);
 
   const handleDeepLinkAction = useCallback(
     (type, targetId) => {
@@ -742,14 +714,51 @@ export default function AppRoot() {
           openVideoCall={(roomId) => { setCurrentCallId(roomId); setVideoModalOpen(true); }}
         />
 
-        {isSpeedDialOpen && <SpeedDialBackdrop onPress={closeSpeedDial} />}
+        {(isSpeedDialOpen || voiceOptionsOpen) && (
+          <SpeedDialBackdrop onPress={() => { closeSpeedDial(); setVoiceOptionsOpen(false); }} />
+        )}
 
         <Animated.View
-          style={[localStyles.fabContainer, Platform.OS !== "web" && { transform: [{ translateX: pan.x }, { translateY: pan.y }] }]}
+          style={[
+            localStyles.fabContainer, 
+            Platform.OS !== "web" && { transform: [{ translateX: pan.x }, { translateY: pan.y }] }
+          ]}
           {...panResponder.panHandlers}
           pointerEvents="box-none"
         >
-          <View style={{ position: "absolute", right: 0, bottom: 0 }}>
+          {voiceOptionsOpen && (
+            <View style={localStyles.voiceMenuWrapper} pointerEvents="auto">
+              <View style={localStyles.voiceOptionRow}>
+                <View style={localStyles.voiceOptionLabel}>
+                  <Text style={localStyles.voiceOptionLabelText}>Go Live</Text>
+                  <Ionicons name="videocam" size={14} color="#FF2D55" style={{ marginLeft: 6 }} />
+                </View>
+                <TouchableOpacity
+                  style={[localStyles.voiceOptionCircle, { backgroundColor: "#FF2D55" }]}
+                  onPress={() => { setVoiceOptionsOpen(false); handleOpenLive(); }}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="videocam" size={22} color="#fff" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={localStyles.voiceOptionRow}>
+                <View style={localStyles.voiceOptionLabel}>
+                  <Text style={localStyles.voiceOptionLabelText}>Random Live</Text>
+                  <Ionicons name="shuffle" size={14} color={Data.brand.purple} style={{ marginLeft: 6 }} />
+                </View>
+                <TouchableOpacity
+                  style={[localStyles.voiceOptionCircle, { backgroundColor: Data.brand.purple }]}
+                  onPress={handleOpenRandomLive}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="shuffle" size={22} color="#fff" />
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          <View style={{ position: "absolute", right: 0, bottom: 0, zIndex: 2 }}>
             <SpeedDial
               onOpenPost={() => { setPostCreateOpen(true); closeSpeedDial(); }}
               onOpenGroup={() => { setGroupCreateOpen(true); closeSpeedDial(); }}
@@ -761,17 +770,24 @@ export default function AppRoot() {
               onToggleMenu={toggleSpeedDial}
             />
           </View>
+
           <TouchableOpacity
             style={localStyles.solidVoiceFab}
-            onPress={handleOpenLive}
-            disabled={isRouletteSearching || isUploadingFile}
+            onPress={() => setVoiceOptionsOpen((v) => !v)}
+            disabled={isRouletteSearching || isUploadingFile || isStreamRouletteLoading}
             activeOpacity={0.9}
+            accessibilityLabel="Live video options"
           >
-            <Ionicons name="videocam" size={28} color="#fff" />
+            {isStreamRouletteLoading ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Ionicons name={voiceOptionsOpen ? "close" : "videocam"} size={28} color="#fff" />
+            )}
           </TouchableOpacity>
         </Animated.View>
 
         {isRouletteSearching && <StatusPopup color={Data.brand.yellow} textColor={Data.brand.ink} message={rouletteStatusMessage || "Searching..."} />}
+        {isStreamRouletteLoading && <StatusPopup color={Data.brand.purple} textColor="#fff" message="Finding a live stream..." />}
         {isUploadingFile && <StatusPopup color={Data.brand.blue} textColor="#fff" message="Uploading Magic Post..." />}
 
         <View
@@ -821,6 +837,7 @@ export default function AppRoot() {
         <View style={[StyleSheet.absoluteFill, { zIndex: 9999 }]}>
           <LiveRoomScreen
             roomId={currentLiveZone?.id || 'new-live-room'}
+            url={currentLiveZone?.url}
             roomName={currentLiveZone?.name || 'Kliq LIVE'}
             zone={currentLiveZone}
             isHost={isHostLive}
@@ -828,13 +845,96 @@ export default function AppRoot() {
           />
         </View>
       )}
+
+      {isRandomLiveOpen && (
+        <View style={[StyleSheet.absoluteFill, { zIndex: 9999 }]}>
+          <RandomLiveRoom onClose={() => setIsRandomLiveOpen(false)} />
+        </View>
+      )}
     </SafeAreaView>
   );
 }
 
 const localStyles = StyleSheet.create({
-  backdrop: { position: "absolute", top: 0, left: 0, zIndex: 5, backgroundColor: "transparent" },
-  fabContainer: { position: Platform.OS === "web" ? "fixed" : "absolute", bottom: Platform.OS === "web" ? 105 : 90, right: Platform.OS === "web" ? "max(20px, calc(50% - 230px))" : 20, zIndex: 200, width: 150, height: 70 },
-  solidVoiceFab: { width: 60, height: 60, borderRadius: 30, backgroundColor: "#6200EE", justifyContent: "center", alignItems: "center", position: "absolute", bottom: 0, right: 80, shadowColor: "#6200EE", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 5, elevation: 6 },
-  statusPopup: { position: "absolute", bottom: 170, right: 16, padding: 10, borderRadius: 12, zIndex: 11, flexDirection: "row", alignItems: "center", shadowColor: "#000", shadowOpacity: 0.1, shadowRadius: 4, elevation: 3 },
+  backdrop: { position: "absolute", top: 0, left: 0, zIndex: 900, backgroundColor: "transparent" },
+  fabContainer: {
+    position: Platform.OS === "web" ? "fixed" : "absolute",
+    bottom: Platform.OS === "web" ? 105 : 90,
+    right: Platform.OS === "web" ? "max(20px, calc(50% - 230px))" : 20,
+    zIndex: 9999,
+    width: 150,
+    height: 70,
+  },
+  solidVoiceFab: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: "#6200EE",
+    justifyContent: "center",
+    alignItems: "center",
+    position: "absolute",
+    bottom: 0,
+    right: 80,
+    shadowColor: "#6200EE",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 5,
+    elevation: 6,
+  },
+  voiceMenuWrapper: {
+    position: "absolute",
+    bottom: 101,
+    right: 85,
+    alignItems: "flex-end",
+    gap: 12,
+    zIndex: 10000,
+    width: 200,
+  },
+  voiceOptionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    justifyContent: "flex-end",
+    width: "100%",
+  },
+  voiceOptionLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#fff",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  voiceOptionLabelText: { color: "#1a1a1a", fontWeight: "700", fontSize: 13 },
+  voiceOptionCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    justifyContent: "center",
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 5,
+    elevation: 6,
+  },
+  statusPopup: {
+    position: "absolute",
+    bottom: 170,
+    right: 16,
+    padding: 10,
+    borderRadius: 12,
+    zIndex: 11,
+    flexDirection: "row",
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
 });

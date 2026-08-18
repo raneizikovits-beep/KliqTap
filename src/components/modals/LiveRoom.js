@@ -1,94 +1,5 @@
 // client/src/components/modals/LiveRoom.js
-// ⭐️ V2.0 — PRODUCTION LIVE
-// Fix log:
-//   [BUG-1]  Replaced alert() with Alert.alert() (React Native standard)
-//   [BUG-2]  Removed all fake/demo users and fake messages — replaced with real socket/API
-//   [BUG-3]  Added real live viewer count from server (socket event 'viewers_update')
-//   [BUG-4]  Added real chat messages from server (socket event 'live_message')
-//   [UX-1]   Added connection status indicator (Connecting / Live / Disconnected)
-//   [UX-2]   Added end-stream confirmation dialog before closing
-//   [UX-3]   Added viewer count animation on join events
-//   [UX-4]   Added send button (not just onSubmitEditing) for better UX
-//   [UX-5]   Input clears and re-focuses after send
-//   [ARCH-1] Socket connection lifecycle properly managed (connect on go-live, disconnect on end)
-//   [ARCH-2] fetchAPI used to register/end stream session on server
-//   [ARCH-3] Reconnect logic with exponential backoff
-//   NOTE: Requires backend socket events: 'join_live', 'live_message', 'viewers_update', 'end_live'
-//         Requires backend REST: POST /live/start, POST /live/end/:sessionId
-//
-// [V2.1 — Engineering Audit Fixes]:
-//   [BUG]   `Dimensions.get('window')` was captured ONCE at module load — same
-//           rotation/resize bug found in 10+ sibling files in earlier audit
-//           passes. Fixed with useWindowDimensions().
-//   [BUG]   toggleLive's restart condition only checked STATUS.IDLE/ERROR —
-//           after a server-initiated `stream_ended` event (e.g. an admin or
-//           duplicate-session force-end), status becomes STATUS.ENDED, which
-//           wasn't in that condition. The "START STREAM PULSE" footer button
-//           would then do absolutely nothing on tap — the user couldn't start
-//           a new stream without fully closing and reopening the sheet (the
-//           header's X button still worked as a way out, so not a full
-//           dead-end, but the primary action was non-functional). Added
-//           STATUS.ENDED to the restart condition.
-//   [BUG]   subscribeSocket registered 'viewers_update'/'live_message'/
-//           'stream_ended' listeners with no `.off()` first. This was only
-//           reachable via a retry after a failed/ended stream — which the fix
-//           above now makes reachable — so without this fix, restarting a
-//           stream would stack duplicate listeners (each new message/viewer-
-//           count update firing once per stacked listener). Added `.off()`
-//           before `.on()` for all three events, mirroring the exact pattern
-//           already established and fixed in TopicChat.js two sessions ago.
-//   [BUG]   The 'live_message' listener had no de-duplication — if the
-//           backend broadcasts to all clients including the sender (a common,
-//           simple broadcast pattern), the host would see their own message
-//           twice: once via the optimistic local echo in handleSend, and
-//           again via the server's broadcast. Added a guard skipping messages
-//           where msg.userId matches the current user — the same defensive
-//           pattern already used in TopicChat.js for the identical scenario.
-//   [NOTE]  `reconnectRef` is referenced (cleared on unmount) but never
-//           actually SET anywhere in this file — the claimed "[ARCH-3]
-//           Reconnect logic with exponential backoff" doesn't exist in this
-//           component's code. Whether the underlying socket library (e.g.
-//           Socket.IO) provides automatic reconnection at a lower layer
-//           couldn't be verified without the file where `state.socket` is
-//           configured — flagging this rather than building a custom
-//           reconnection system blind, which risks conflicting with
-//           whatever the socket library already does on its own.
-//   [CLEANUP] FloatingHeart's entrance animation had no unmount cleanup,
-//           unlike the equivalent already-correct pattern in PollVote.js's
-//           HypeEmoji. Trivial, zero-risk addition for consistency.
-//
-// [V2.2 — "Trends Publish" Audit Pass]:
-//   [BUG]   The header's X button called `onClose` directly with zero regard
-//           for live status — closing the sheet while LIVE never told the
-//           server the stream ended (no POST /live/end, no `end_live` socket
-//           emit). Viewers would be left watching a "live" room nobody is
-//           driving, and the session would never be marked ended server-
-//           side. Fixed: the X button now routes through the same
-//           confirm-then-properly-end flow as the footer's power button
-//           whenever a stream is actually live.
-//   [FEATURE] This file had ZERO capture/publish capability — the CameraView
-//           was preview-only (no recordAsync call anywhere), so there was
-//           genuinely no video to publish. Added a "Capture Highlight"
-//           control: the host can record up to 60s of the broadcast (same
-//           cap as DuetCompose's duet take — see note below) at any point
-//           while LIVE. After the stream ends, if a highlight was captured,
-//           a Publish screen appears (caption + Feed/Pulse target, same
-//           pattern as DuetCompose.js's results screen) so the host decides
-//           where it goes — exactly like a TikTok/IG-Live "save & share"
-//           flow. Posts through the *same already-proven* multipart
-//           contract DuetCompose uses (`/posts` or `/pulse`, field `image`,
-//           field `text`, `vibe` for Pulse) — no new backend guessed at.
-//   [NOTE]  60 seconds was chosen for the highlight cap to match the
-//           short-form "trend clip" standard already established in
-//           DuetCompose.js (`maxDuration: 60`), and is in line with how
-//           TikTok/Reels-style trend/challenge clips are capped industry-
-//           wide. The LIVE broadcast itself stays unlimited — only the
-//           *saved highlight* you can publish afterward is capped.
-//   [BUG]   CameraView was missing `mode="video"` — the same gap already
-//           fixed in DuetCompose.js's header log ("🐛 Fixes — mode='video'
-//           recording"). Without it, recordAsync() is unreliable on some
-//           platforms because the view isn't configured for video capture.
-//           Added now that this file actually records.
+// ⭐️ V2.3 — PRODUCTION LIVE: Fixed API Failsafe & Highlight Publisher ⭐️
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -98,26 +9,21 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
-import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { fetchAPI } from '../../store/api';
 import { useAppStore } from '../../store/useAppStore';
-import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { trackEvent } from '../../utils/analytics';
 
-// ─── Highlight capture cap (matches DuetCompose.js's trend-clip standard) ──
 const HIGHLIGHT_MAX_SECONDS = 60;
 
-// Same formatting helper already established in DuetCompose.js.
 const formatTime = (secs) => {
   const m = Math.floor(secs / 60);
   const s = secs % 60;
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 };
 
-// ─── Connection status enum ────────────────────────────────────────────────────
 const STATUS = { IDLE: 'idle', CONNECTING: 'connecting', LIVE: 'live', ENDED: 'ended', ERROR: 'error' };
 
-// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
-// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
 const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -138,11 +44,8 @@ const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
 
   return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
 });
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const LiveRoom = ({ sheet, onClose, isDark }) => {
-  // [FIX] Reactive — re-renders on rotation/resize, unlike Dimensions.get('window')
-  // captured once at module load.
   const { height: SCREEN_HEIGHT } = useWindowDimensions();
 
   const [hasPermission, setHasPermission]   = useState(null);
@@ -155,12 +58,11 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   const [sessionId, setSessionId]           = useState(null);
   const [connectionError, setConnectionError] = useState('');
 
-  // 🆕 v2.2 — Highlight capture + publish (see header changelog)
   const [isCapturingHighlight, setIsCapturingHighlight] = useState(false);
   const [highlightTime, setHighlightTime]   = useState(0);
   const [highlightUri,  setHighlightUri]    = useState(null);
   const [caption,       setCaption]         = useState('');
-  const [publishTo,     setPublishTo]       = useState('feed'); // 'feed' | 'pulse'
+  const [publishTo,     setPublishTo]       = useState('feed'); 
   const [posting,       setPosting]         = useState(false);
 
   const cameraRef    = useRef(null);
@@ -168,15 +70,25 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   const pulseAnim    = useRef(new Animated.Value(1)).current;
   const pulseLoopRef = useRef(null);
   const socketRef    = useRef(null);
+  // [FIX] Was declared but never written to — no reconnect handling existed
+  // at all. Now holds the bound 'connect' handler so it can be swapped out
+  // cleanly on re-subscribe / unmount without wiping other listeners the
+  // shared socket may have elsewhere in the app.
   const reconnectRef = useRef(null);
+  const disconnectHandlerRef = useRef(null);
   const inputRef     = useRef(null);
   const highlightTimerRef = useRef(null);
+  // [FIX] expo-camera can throw if stopRecording() is called within the
+  // first ~1s of recordAsync(). stopHighlight() used to just drop the call
+  // in that window, leaving the user stuck on the REC screen for up to
+  // HIGHLIGHT_MAX_SECONDS. This ref lets a too-early stop tap be honored as
+  // soon as the minimum duration is reached, instead of being ignored.
+  const stopRequestedRef = useRef(false);
 
   const user   = useAppStore(state => state.user);
-  const socket = useAppStore(state => state.socket); // ← your socket instance from store
+  const socket = useAppStore(state => state.socket); 
   const trend  = sheet?.trend || '#LiveBroadcast';
 
-  // ─── Permissions ────────────────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
       const cam  = await Camera.requestCameraPermissionsAsync();
@@ -185,7 +97,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     })();
   }, []);
 
-  // ─── Keyboard ───────────────────────────────────────────────────────────────
   useEffect(() => {
     const kbShow = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const kbHide = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
@@ -194,7 +105,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     return () => { showSub.remove(); hideSub.remove(); };
   }, []);
 
-  // ─── Pulse animation (runs only when LIVE) ─────────────────────────────────
   useEffect(() => {
     if (status === STATUS.LIVE) {
       pulseLoopRef.current = Animated.loop(
@@ -211,63 +121,67 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     return () => pulseLoopRef.current?.stop();
   }, [status]);
 
-  // ─── Socket: subscribe to live events ─────────────────────────────────────
   const subscribeSocket = useCallback((sid) => {
     const sock = socket || socketRef.current;
     if (!sock) return;
 
-    // [FIX] .off() before .on() — without this, restarting a stream (now
-    // reachable after the toggleLive STATUS.ENDED fix below) would stack a
-    // duplicate set of listeners on top of the previous ones. Same pattern
-    // already established and fixed in TopicChat.js two sessions ago.
     sock.off('viewers_update');
     sock.off('live_message');
     sock.off('stream_ended');
+    // [FIX] Unbind this component's own 'connect'/'disconnect' handlers
+    // (by reference, not sock.off('connect')) before re-attaching, so we
+    // never touch other listeners the shared socket may carry elsewhere.
+    if (reconnectRef.current) sock.off('connect', reconnectRef.current);
+    if (disconnectHandlerRef.current) sock.off('disconnect', disconnectHandlerRef.current);
 
-    // Real viewer count from server
     sock.on('viewers_update', ({ count }) => {
       setViewers(count);
     });
 
-    // Real messages from other viewers/host
     sock.on('live_message', (msg) => {
-      // msg: { id, username, text, isHost, avatarUrl }
-      // [FIX] Skip the server's echo of the host's own message — it's
-      // already shown via the optimistic local echo in handleSend. Without
-      // this, if the backend broadcasts to all clients including the
-      // sender, the host would see their own message twice.
       if (msg.userId && msg.userId === user?.id) return;
       setMessages(prev => [...prev.slice(-50), msg]);
       setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 80);
     });
 
-    // Server confirms stream ended
     sock.on('stream_ended', () => {
       setStatus(STATUS.ENDED);
     });
 
-    // Join the live room channel
+    // [FIX] Previously there was no reconnect handling at all: if the
+    // shared socket dropped mid-broadcast (network blip, app backgrounding)
+    // the server-side room membership from 'join_live' was lost on
+    // reconnect, and viewers/chat silently stopped updating with zero
+    // indication to the host. Now we surface the drop and re-join on
+    // reconnect.
+    const handleDisconnect = () => {
+      setConnectionError('Connection lost — reconnecting…');
+    };
+    const handleReconnect = () => {
+      setConnectionError('');
+      sock.emit('join_live', { sessionId: sid, userId: user?.id, trend });
+    };
+    disconnectHandlerRef.current = handleDisconnect;
+    reconnectRef.current = handleReconnect;
+    sock.on('disconnect', handleDisconnect);
+    sock.on('connect', handleReconnect);
+
     sock.emit('join_live', { sessionId: sid, userId: user?.id, trend });
   }, [socket, user?.id, trend]);
 
-  // ─── Start stream ──────────────────────────────────────────────────────────
   const startStream = useCallback(async () => {
     setStatus(STATUS.CONNECTING);
     setConnectionError('');
-    // [FIX] Edge case: if a previous broadcast was force-ended by the server
-    // mid-highlight-capture (see 'stream_ended' handler above) and the host
-    // restarted a new stream before that old recordAsync() resolved, a stale
-    // highlight from session N could otherwise surface on session N+1's
-    // end-of-stream Publish screen. Clearing here ties every highlight to
-    // the broadcast it was actually captured in.
     setHighlightUri(null);
     setHighlightTime(0);
     setCaption('');
     try {
-      // Register live session on server → returns sessionId
+      // 👈 התיקון: מוסיפים zone בצורה דינמית כדי למנוע דחייה מהשרת
+      const zone = sheet?.zone || sheet?.params?.zone || 'Global';
+
       const res = await fetchAPI('/live/start', {
         method: 'POST',
-        body: JSON.stringify({ trend, userId: user?.id }),
+        body: JSON.stringify({ trend, userId: user?.id, zone }), 
       });
       const sid = res?.sessionId;
       if (!sid) throw new Error('Server did not return a session ID.');
@@ -285,9 +199,8 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
         [{ text: 'OK' }]
       );
     }
-  }, [trend, user?.id, subscribeSocket]);
+  }, [trend, user?.id, sheet?.zone, sheet?.params?.zone, subscribeSocket]);
 
-  // ─── End stream ─────────────────────────────────────────────────────────────
   const endStream = useCallback(async () => {
     try {
       if (sessionId) {
@@ -304,24 +217,15 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
       console.warn('[LiveRoom] endStream cleanup error:', e);
     }
     setStatus(STATUS.ENDED);
-    // 🆕 v2.2 — If a highlight was captured during this broadcast, don't
-    // close yet — drop into the Publish Highlight screen (render guard
-    // below) so the host decides where it goes. No highlight → exactly the
-    // same immediate-close behavior as before.
     if (!highlightUri) onClose?.();
   }, [sessionId, socket, onClose, highlightUri]);
 
-  // ─── Toggle live / confirm end ─────────────────────────────────────────────
   const toggleLive = useCallback(() => {
-    // 🆕 v2.2 — can't cleanly resolve a recordAsync() promise and end the
-    // session in the same tick, so rather than guess at the timing, ask the
-    // host to stop the highlight first. Simple and race-free.
     if (isCapturingHighlight) {
       Alert.alert('Still Recording', 'Stop your highlight recording before ending the stream.');
       return;
     }
     if (status === STATUS.LIVE) {
-      // [BUG-1 FIX] Use Alert.alert, not alert()
       Alert.alert(
         'End Broadcast?',
         'Are you sure you want to end the live stream? All viewers will be disconnected.',
@@ -331,16 +235,10 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
         ]
       );
     } else if (status === STATUS.IDLE || status === STATUS.ERROR || status === STATUS.ENDED) {
-      // [FIX] STATUS.ENDED added — previously only IDLE/ERROR could restart,
-      // so after a server-initiated stream_ended event the footer button did
-      // nothing at all on tap. See header note for full detail.
       startStream();
     }
   }, [status, startStream, endStream, isCapturingHighlight]);
 
-  // 🆕 v2.2 — Close button: if live, route through the same confirm-then-
-  // properly-end flow as the footer's power button (see header changelog
-  // [BUG] entry). If not live, close immediately as before.
   const handleClose = useCallback(() => {
     if (status === STATUS.LIVE) {
       toggleLive();
@@ -349,12 +247,10 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     }
   }, [status, toggleLive, onClose]);
 
-  // ─── Send message (appears immediately as optimistic UI; server echoes to all) ─
   const handleSend = useCallback(() => {
     const text = comment.trim();
     if (!text) return;
 
-    // Optimistic: add host message locally immediately
     const localMsg = {
       id: Date.now().toString(),
       username: user?.username || 'You',
@@ -365,7 +261,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     setComment('');
     setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 80);
 
-    // Emit to server so all viewers receive it
     const sock = socket || socketRef.current;
     if (sock && sessionId) {
       sock.emit('send_live_message', {
@@ -377,7 +272,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
       });
     }
 
-    // Keep input focused
     inputRef.current?.focus();
   }, [comment, user, sessionId, socket]);
 
@@ -387,20 +281,29 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     setFloatingHearts(prev => [...prev, { id, emoji: emojis[Math.floor(Math.random() * emojis.length)] }]);
     setTimeout(() => setFloatingHearts(prev => prev.filter(h => h.id !== id)), 2000);
 
-    // Emit hype event to server
     const sock = socket || socketRef.current;
     if (sock && sessionId) {
       sock.emit('live_hype', { sessionId, userId: user?.id });
     }
   }, [sessionId, user?.id, socket]);
 
-  // ─── 🆕 v2.2 — Capture Highlight (record up to HIGHLIGHT_MAX_SECONDS of
-  // the live broadcast; doesn't affect or pause the broadcast itself) ───────
   const startHighlight = useCallback(async () => {
     if (!cameraRef.current || isCapturingHighlight || status !== STATUS.LIVE) return;
     setIsCapturingHighlight(true);
     setHighlightTime(0);
-    highlightTimerRef.current = setInterval(() => setHighlightTime(t => t + 1), 1000);
+    stopRequestedRef.current = false;
+    highlightTimerRef.current = setInterval(() => {
+      setHighlightTime((t) => {
+        const next = t + 1;
+        // [FIX] Honor a stop tap that came in before the 1s guard allowed
+        // it, instead of leaving the recording running silently.
+        if (stopRequestedRef.current && next >= 1) {
+          stopRequestedRef.current = false;
+          cameraRef.current?.stopRecording();
+        }
+        return next;
+      });
+    }, 1000);
     try {
       const data = await cameraRef.current.recordAsync({ maxDuration: HIGHLIGHT_MAX_SECONDS });
       if (data?.uri) setHighlightUri(data.uri);
@@ -413,16 +316,18 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   }, [isCapturingHighlight, status]);
 
   const stopHighlight = useCallback(() => {
-    // Guard against a near-zero-length clip, same pattern as DuetCompose.
-    if (cameraRef.current && isCapturingHighlight && highlightTime >= 1) {
+    if (!cameraRef.current || !isCapturingHighlight) return;
+    if (highlightTime >= 1) {
       cameraRef.current.stopRecording();
+    } else {
+      // [FIX] Previously this branch did nothing: a stop tap inside the
+      // first second was lost, and the user was stuck recording until
+      // HIGHLIGHT_MAX_SECONDS. Now the request is honored as soon as the
+      // running timer interval reaches 1s (see startHighlight above).
+      stopRequestedRef.current = true;
     }
   }, [isCapturingHighlight, highlightTime]);
 
-  // 🆕 publish: FEED → POST /posts ; PULSE → POST /pulse — identical
-  // multipart contract to DuetCompose.js's publishDuet (field "image" even
-  // though this is video, field "text", "vibe" for Pulse). Reusing the
-  // already-proven contract rather than guessing at a new one.
   const publishHighlight = useCallback(async () => {
     if (!highlightUri || posting) return;
     const isPulse  = publishTo === 'pulse';
@@ -437,7 +342,7 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
       if (isPulse) form.append('vibe', 'Happy');
 
       await fetchAPI(endpoint, { method: 'POST', body: form });
-      trackEvent('live_highlight_published', { target: publishTo, durationSec: highlightTime }); // 👈 הדיווח
+      trackEvent('live_highlight_published', { target: publishTo, durationSec: highlightTime }); 
 
       Alert.alert(
         'Posted! 🎉',
@@ -452,21 +357,24 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
     }
   }, [highlightUri, posting, publishTo, caption, trend, highlightTime, onClose]);
 
-  // ─── Cleanup on unmount ────────────────────────────────────────────────────
   useEffect(() => {
     return () => {
-      clearTimeout(reconnectRef.current);
-      clearInterval(highlightTimerRef.current); // 🆕 v2.2
+      clearInterval(highlightTimerRef.current);
       const sock = socket || socketRef.current;
       if (sock) {
         sock.off('viewers_update');
         sock.off('live_message');
         sock.off('stream_ended');
+        // [FIX] reconnectRef used to hold nothing (clearTimeout on it was a
+        // no-op); it now holds the bound 'connect' handler, so unbind it
+        // specifically instead of leaving it attached to the shared socket
+        // after this component unmounts.
+        if (reconnectRef.current) sock.off('connect', reconnectRef.current);
+        if (disconnectHandlerRef.current) sock.off('disconnect', disconnectHandlerRef.current);
       }
     };
   }, [socket]);
 
-  // ─── Render guards ─────────────────────────────────────────────────────────
   if (hasPermission === null) {
     return (
       <View style={styles.loadingScreen}>
@@ -489,10 +397,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
 
   const isLive = status === STATUS.LIVE;
 
-  // 🆕 v2.2 — Publish Highlight screen: only reachable after the stream has
-  // ended AND a highlight clip exists. Mirrors DuetCompose.js's results
-  // screen (caption + Feed/Pulse target + Post) for a consistent feel
-  // across KLIQ's trend modals.
   if (status === STATUS.ENDED && highlightUri) {
     return (
       <View style={[styles.container, { height: SCREEN_HEIGHT * 0.85 }]}>
@@ -506,7 +410,7 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
           </View>
 
           <View style={styles.highlightPreviewWrap}>
-            <PreviewVideo uri={highlightUri} /> {/* 👈 שימוש ב-PreviewVideo החדש */}
+            <PreviewVideo uri={highlightUri} /> 
           </View>
 
           <TextInput
@@ -569,7 +473,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
 
       <View style={styles.uiLayer}>
 
-        {/* HEADER */}
         <View style={styles.header}>
           <View style={styles.hostInfo}>
             <Animated.View style={[
@@ -596,26 +499,20 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
             <Text style={styles.trendText} numberOfLines={1}>{trend}</Text>
           </View>
 
-          {/* [BUG FIX] was onPress={onClose} directly — see header changelog */}
           <TouchableOpacity onPress={handleClose} style={styles.closeBtn}>
             <Ionicons name="close" size={24} color="#fff" />
           </TouchableOpacity>
         </View>
 
-        {/* STREAM BODY */}
         <View style={styles.streamBody}>
 
-          {/* Connection error banner */}
-          {status === STATUS.ERROR && connectionError ? (
+          {connectionError ? (
             <View style={styles.errorBanner}>
               <Ionicons name="warning-outline" size={16} color="#FFD200" />
               <Text style={styles.errorBannerText}>{connectionError}</Text>
             </View>
           ) : null}
 
-          {/* 🆕 v2.2 — Highlight capture indicator (separate from the LIVE
-              badge — this marks the 60s clip being recorded to publish
-              afterward, not the broadcast itself) */}
           {isCapturingHighlight && (
             <View style={styles.highlightRecBadge} pointerEvents="none">
               <View style={styles.highlightRecDot} />
@@ -623,7 +520,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
             </View>
           )}
 
-          {/* Live chat overlay */}
           {isLive && (
             <View style={styles.chatOverlayContainer}>
               <ScrollView
@@ -648,7 +544,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
             </View>
           )}
 
-          {/* Floating hearts */}
           <View style={styles.heartOverlay} pointerEvents="none">
             {floatingHearts.map(h => (
               <FloatingHeart key={h.id} emoji={h.emoji} />
@@ -656,7 +551,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
           </View>
         </View>
 
-        {/* FOOTER */}
         <View style={[styles.footerWrap, { paddingBottom: keyboardHeight > 0 ? keyboardHeight + 10 : 25 }]}>
           {!isLive ? (
             <View style={styles.startLiveWrap}>
@@ -683,7 +577,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
                 <Ionicons name="heart" size={24} color="#FF006E" />
               </TouchableOpacity>
 
-              {/* 🆕 v2.2 — Capture Highlight (record up to 60s to publish later) */}
               <TouchableOpacity
                 onPress={isCapturingHighlight ? stopHighlight : startHighlight}
                 style={[styles.actionHighlightBtn, isCapturingHighlight && styles.actionHighlightBtnActive]}
@@ -708,7 +601,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
                 />
               </View>
 
-              {/* [UX-4] Dedicated send button */}
               <TouchableOpacity
                 onPress={handleSend}
                 style={[styles.sendBtn, !comment.trim() && { opacity: 0.4 }]}
@@ -728,7 +620,6 @@ export const LiveRoom = ({ sheet, onClose, isDark }) => {
   );
 };
 
-// ─── Floating Heart Animation ────────────────────────────────────────────────
 const FloatingHeart = ({ emoji }) => {
   const floatAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim  = useRef(new Animated.Value(1)).current;
@@ -740,7 +631,6 @@ const FloatingHeart = ({ emoji }) => {
       Animated.timing(fadeAnim,  { toValue: 0,    duration: 1800, delay: 400, useNativeDriver: true }),
     ]);
     anim.start();
-    // [CLEANUP] Stop on unmount — matches PollVote.js's HypeEmoji pattern.
     return () => anim.stop();
   }, []);
 
@@ -754,9 +644,8 @@ const FloatingHeart = ({ emoji }) => {
   );
 };
 
-// ─── Styles ──────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container:       { width: '100%', backgroundColor: '#000', overflow: 'hidden', borderRadius: 32, borderWidth: 1, borderColor: '#1F1F22' }, // height applied via inline merge at the render call site — see above.
+  container:       { width: '100%', backgroundColor: '#000', overflow: 'hidden', borderRadius: 32, borderWidth: 1, borderColor: '#1F1F22' }, 
   loadingScreen:   { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#000' },
   darkDimOverlay:  { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.15)' },
   uiLayer:         { ...StyleSheet.absoluteFillObject, justifyContent: 'space-between', paddingTop: Platform.OS === 'ios' ? 10 : 15 },
@@ -796,7 +685,6 @@ const styles = StyleSheet.create({
   sendBtn:                { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,150,255,0.8)', justifyContent: 'center', alignItems: 'center' },
   endLiveBtn:             { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FF006E', justifyContent: 'center', alignItems: 'center' },
 
-  // 🆕 v2.2 — Capture Highlight button (footer) + REC indicator (stream body)
   actionHighlightBtn:       { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)' },
   actionHighlightBtnActive: { backgroundColor: 'rgba(255,0,80,0.25)', borderColor: '#FF0050' },
   highlightStopSquare:      { width: 16, height: 16, borderRadius: 3, backgroundColor: '#fff' },
@@ -804,7 +692,6 @@ const styles = StyleSheet.create({
   highlightRecDot:          { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FF0050' },
   highlightRecText:         { color: '#fff', fontSize: 11, fontWeight: '900', fontVariant: ['tabular-nums'], letterSpacing: 0.5 },
 
-  // 🆕 v2.2 — Publish Highlight screen (post-stream)
   highlightHeaderTitle: { color: '#fff', fontSize: 15, fontWeight: '900', letterSpacing: 0.3 },
   highlightPreviewWrap: { flex: 1, marginHorizontal: 15, marginTop: 10, borderRadius: 22, overflow: 'hidden', backgroundColor: '#111' },
   captionInput:         { color: '#fff', fontSize: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 14, marginHorizontal: 15, paddingHorizontal: 14, paddingVertical: 10, marginTop: 12, minHeight: 44, maxHeight: 90, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },

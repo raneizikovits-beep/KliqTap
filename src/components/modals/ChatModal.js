@@ -1,9 +1,9 @@
 // client/src/components/modals/ChatModal.js
-// ⭐️ V17: Badge inner-wrapper fix · Floating refresh button · Reaction serverId · JSX comment crash fix ⭐️
+// ⭐️ V18.1 ENTERPRISE: Cross-Platform Viewport Fix, Reaction Timer Cleanups & Modern Chat Engine ⭐️
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { 
-    Modal, View, Text, TextInput, FlatList, Image, TouchableWithoutFeedback,
+    Modal, View, Text, TextInput, FlatList, Image, 
     TouchableOpacity, KeyboardAvoidingView, Platform, Alert, StyleSheet, SafeAreaView, ActivityIndicator, RefreshControl, Keyboard
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons'; 
@@ -25,13 +25,18 @@ const MessageBubble = React.memo(({ message, chatId, isMyMessage, isDark, onLong
     let lastTap = useRef(0);
     let tapTimer = useRef(null);
 
-    // ✅ REACTION FIX: use serverId (DB id) not clientId (UUID pre-confirmation)
     const messageDbId = message.serverId || message.id;
+
+    useEffect(() => {
+        return () => {
+            if (tapTimer.current) clearTimeout(tapTimer.current);
+        };
+    }, []);
 
     const handlePress = () => {
         const now = Date.now();
         if (now - lastTap.current < 300) {
-            clearTimeout(tapTimer.current);
+            if (tapTimer.current) clearTimeout(tapTimer.current);
             onAddLocalReaction('❤️'); 
             chatService.addReaction(messageDbId, '❤️', chatId); 
             if (isReactionOpen) onToggleReactions();
@@ -43,7 +48,6 @@ const MessageBubble = React.memo(({ message, chatId, isMyMessage, isDark, onLong
         lastTap.current = now;
     };
 
-    // ✅ Guard: reactions can be null/object/undefined — always ensure Array
     const dbReactions = Array.isArray(message.reactions) ? message.reactions : [];
     const allEmojis = [
         ...dbReactions.map(r => r.emoji || r.reaction || (typeof r === 'string' ? r : null)),
@@ -97,7 +101,6 @@ const MessageBubble = React.memo(({ message, chatId, isMyMessage, isDark, onLong
                 )}
 
                 <View style={{ maxWidth: '78%' }}>
-                    {/* ✅ BADGE FIX: inner wrapper = badge positions relative to BUBBLE only, not to timestamp row */}
                     <View>
                         <TouchableOpacity
                             activeOpacity={0.85}
@@ -136,11 +139,9 @@ const MessageBubble = React.memo(({ message, chatId, isMyMessage, isDark, onLong
                             ) : null}
                         </TouchableOpacity>
 
-                        {/* Badge is now absolute relative to bubble wrapper — sits on bubble bottom edge, never on timestamp */}
                         {renderReactions()}
                     </View>
 
-                    {/* ✅ BADGE FIX: marginTop:12 gives 2px gap below the badge (badge overhangs 14px, metaRow.marginTop=4 + text.marginTop=12 = 16px total) */}
                     <View style={[localStyles.metaRow, isMyMessage ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' }]}>
                         <Text style={{ fontSize: 10, color: '#999', marginTop: hasReactions ? 12 : 4, marginHorizontal: 4, fontWeight: '500' }}>
                             {new Date(message.time || message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -188,10 +189,10 @@ export default function ChatModal() {
     const [isSavingImage, setIsSavingImage] = useState(false);
     
     const [reactionBarId, setReactionBarId] = useState(null);
-    const [localReactionsMap, setLocalReactionsMap] = useState({}); // keyed by "chatId:msgId"
+    const [localReactionsMap, setLocalReactionsMap] = useState({});
     const [isLoadingMore, setIsLoadingMore] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
-    const [isNearBottom, setIsNearBottom] = useState(true); // ✅ REFRESH UX: floating button control
+    const [isNearBottom, setIsNearBottom] = useState(true);
     const [showActionMenu, setShowActionMenu] = useState(false);
     const [selectedMessage, setSelectedMessage] = useState(null);
     const [showNukeMenu, setShowNukeMenu] = useState(false); 
@@ -203,45 +204,35 @@ export default function ChatModal() {
     const hiddenGlobalInputRef = useRef(null);
 
     const safeChatId = useMemo(() => String(currentChatId || ''), [currentChatId]);
-    // [FIX] Removed isMikeChat — a leftover debug/demo gate that silently
-    // disabled the text input (`editable={!isMikeChat}`) and blocked sending
-    // (`if (canSend && !isMikeChat)`) for ANY chat whose ID contained the
-    // substring "mike" (case-insensitive). This would have frozen messaging
-    // for a real user or group with "mike" anywhere in their id/username —
-    // almost certainly leftover from blocking interaction with a demo "Mike"
-    // bot account during testing. No legitimate product reason found for
-    // this gate anywhere else in the file, so removed entirely.
 
-    // ✅ REFRESH UX: track scroll position to show/hide floating scroll-to-bottom button
     const handleScroll = useCallback((event) => {
         const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
         const distanceFromBottom = contentSize.height - layoutMeasurement.height - contentOffset.y;
         setIsNearBottom(distanceFromBottom < 80);
     }, []);
 
-    // ✅ FIX 4: Load full history when opening a chat (fixes "only last message" on entry)
     useEffect(() => {
         if (!safeChatId) return;
         chatService.loadHistory(safeChatId);
     }, [safeChatId]);
 
-    // ✅ FIX 1: Dedicated pull-to-refresh — reloads latest messages, no length guard
-    const handleRefresh = useCallback(() => {
+    const handleRefresh = useCallback(async () => {
         setIsRefreshing(true);
-        chatService.loadHistory(safeChatId);
-        setTimeout(() => setIsRefreshing(false), 1500);
-    }, [safeChatId]);
-
-    // Load-MORE (older messages) — separate from refresh
-    const handleLoadMore = useCallback(() => {
-        if (isLoadingMore || chatHistory.length < 50) return;
-        const oldestMsg = chatHistory[0];
-        if (oldestMsg && oldestMsg.id) {
-            setIsLoadingMore(true);
-            chatService.loadHistory(safeChatId, oldestMsg.id);
-            setTimeout(() => setIsLoadingMore(false), 1500);
+        try {
+            // [FIX] This used to fire-and-forget loadHistory and always
+            // clear the spinner after a fixed 1500ms, regardless of whether
+            // the load had actually finished — same anti-pattern already
+            // fixed in LeaderboardModal.js. `await` here is safe even if
+            // loadHistory isn't async: awaiting a non-promise just resolves
+            // immediately. The try/catch/finally guarantees the spinner
+            // always clears, even on a rejected/failed load.
+            await chatService.loadHistory(safeChatId);
+        } catch (e) {
+            // A failed refresh shouldn't crash the chat — just stop spinning.
+        } finally {
+            setIsRefreshing(false);
         }
-    }, [isLoadingMore, chatHistory, safeChatId]);
+    }, [safeChatId]);
 
     const closeOverlaysOnly = useCallback(() => {
         setReactionBarId(null);
@@ -260,8 +251,6 @@ export default function ChatModal() {
         setEditingMessageId(null);
         setReplyingTo(null); 
         setAttachmentUri(null); 
-        // ✅ FIX 2: REMOVED setLocalReactionsMap({}) — reactions now keyed by "chatId:msgId"
-        // so switching chats doesn't wipe reactions from previous chats
         dismissAll();
     }, [safeChatId, dismissAll]); 
 
@@ -291,7 +280,6 @@ export default function ChatModal() {
         return { title, avatar, isGroup, userObj };
     }, [safeChatId, chatMetadata, groups, user?.id, user?.username, userCache]);
 
-    // ⭐️ ENTERPRISE FIX: Data-Driven Call handling. No UI mutations here!
     const handleStartCall = async (isVideo) => {
         if (!chatDetails.userObj?.id) return Alert.alert('Error', 'Cannot call this user.');
         try {
@@ -394,10 +382,22 @@ export default function ChatModal() {
         const emojiRegex = /[\p{Extended_Pictographic}]/u;
         if (emojiRegex.test(text) && activeEmojiMessage) {
             const onlyEmoji = text.match(emojiRegex)[0];
+            // [FIX] This path built its own key/id instead of reusing the
+            // ones the double-tap and long-press reaction paths already use
+            // correctly (see MessageBubble above), and both were wrong:
+            //   1. The local optimistic map was keyed by `activeEmojiMessage.id`
+            //      alone, but it's read back as `${safeChatId}:${item.id}`
+            //      (see reactionKey below) — so this reaction was written to
+            //      a key nothing ever reads, and silently never appeared.
+            //   2. The backend call sent the raw local `.id` instead of
+            //      preferring `.serverId` — for an optimistic message that
+            //      hasn't been ack'd yet, that's the wrong id server-side.
+            const reactionKey = `${safeChatId}:${activeEmojiMessage.id}`;
+            const messageDbId = activeEmojiMessage.serverId || activeEmojiMessage.id;
             setLocalReactionsMap(prev => ({
-                ...prev, [activeEmojiMessage.id]: [...(prev[activeEmojiMessage.id] || []), onlyEmoji]
+                ...prev, [reactionKey]: [...(prev[reactionKey] || []), onlyEmoji]
             }));
-            chatService.addReaction(activeEmojiMessage.id, onlyEmoji, safeChatId);
+            chatService.addReaction(messageDbId, onlyEmoji, safeChatId);
         }
         hiddenGlobalInputRef.current?.clear();
         Keyboard.dismiss();
@@ -411,194 +411,185 @@ export default function ChatModal() {
       <Modal visible={!!currentChatId} animationType="slide" onRequestClose={closeChat}>
         <SafeAreaView style={[localStyles.safeArea, { backgroundColor: isDark ? '#000' : '#fff' }]}>
             <KeyboardAvoidingView style={localStyles.keyboardContainer} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <TouchableWithoutFeedback onPress={dismissAll}>
-                    <View style={localStyles.container}> 
-                        
-                        {/* ⭐️ Header - Geometric Absolute Centering ⭐️ */}
-                        <View style={[localStyles.modalHeader, { backgroundColor: isDark ? '#000' : '#fff', borderBottomColor: isDark ? '#222' : '#f0f0f0' }]}>
-                            
-                            {/* Background Absolute Fill for perfect center isolation */}
-                            <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', zIndex: 0 }]} pointerEvents="box-none">
-                                <TouchableOpacity 
-                                    style={localStyles.headerCenterTouch} 
-                                    activeOpacity={0.7}
-                                    onPress={() => {
-                                        if (!chatDetails.isGroup && chatDetails.userObj) setProfilePeekUser(chatDetails.userObj);
-                                    }}
-                                >
-                                    {chatDetails.avatar && <Image source={{ uri: chatDetails.avatar }} style={localStyles.headerCenterAvatar} />}
-                                    <View style={{ alignItems: 'center' }}>
-                                        <Text style={[localStyles.headerTitle, { color: isDark ? '#fff' : Data.brand.ink }]} numberOfLines={1}>
-                                            {chatDetails.title}
-                                        </Text>
-                                        <Text style={localStyles.headerSubtitle}>
-                                            {chatDetails.isGroup ? 'Group Chat' : 'Double tap to ❤️'}
-                                        </Text>
-                                    </View>
-                                </TouchableOpacity>
-                            </View>
-
-                            <View style={{ zIndex: 10 }}>
-                                <TouchableOpacity onPress={closeChat} style={localStyles.headerIcon}> 
-                                    <Ionicons name="chevron-back" size={24} color={isDark ? '#fff' : Data.brand.ink} /> 
-                                </TouchableOpacity>
-                            </View>
-                            
-                            <View style={{ flexDirection: 'row', alignItems: 'center', zIndex: 10 }}>
-                                {!chatDetails.isGroup && (
-                                    <>
-                                        <TouchableOpacity onPress={() => handleStartCall(false)} style={localStyles.headerActionIcon}>
-                                            <Ionicons name="call-outline" size={20} color={Data.brand.blue} />
-                                        </TouchableOpacity>
-                                        <TouchableOpacity onPress={() => handleStartCall(true)} style={localStyles.headerActionIcon}>
-                                            <Ionicons name="videocam-outline" size={24} color={Data.brand.blue} />
-                                        </TouchableOpacity>
-                                    </>
-                                )}
-                                <TouchableOpacity onPress={() => setShowNukeMenu(true)} style={[localStyles.headerActionIcon, { marginLeft: 8 }]}> 
-                                    <Ionicons name="trash-outline" size={22} color={Data.brand.red} /> 
-                                </TouchableOpacity>
-                            </View>
+                
+                <View style={localStyles.container}> 
+                    <View style={[localStyles.modalHeader, { backgroundColor: isDark ? '#000' : '#fff', borderBottomColor: isDark ? '#222' : '#f0f0f0' }]}>
+                        <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', zIndex: 0 }]} pointerEvents="box-none">
+                            <TouchableOpacity 
+                                style={localStyles.headerCenterTouch} 
+                                activeOpacity={0.7}
+                                onPress={() => {
+                                    if (!chatDetails.isGroup && chatDetails.userObj) setProfilePeekUser(chatDetails.userObj);
+                                }}
+                            >
+                                {chatDetails.avatar && <Image source={{ uri: chatDetails.avatar }} style={localStyles.headerCenterAvatar} />}
+                                <View style={{ alignItems: 'center' }}>
+                                    <Text style={[localStyles.headerTitle, { color: isDark ? '#fff' : Data.brand.ink }]} numberOfLines={1}>
+                                        {chatDetails.title}
+                                    </Text>
+                                    <Text style={localStyles.headerSubtitle}>
+                                        {chatDetails.isGroup ? 'Group Chat' : 'Double tap to ❤️'}
+                                    </Text>
+                                </View>
+                            </TouchableOpacity>
                         </View>
 
-                        <TextInput 
-                            ref={hiddenGlobalInputRef} 
-                            style={{ position: 'absolute', top: -1000, left: -1000 }} 
-                            onChangeText={handleGlobalEmojiInput}
-                            autoCorrect={false}
-                            maxLength={2}
+                        <View style={{ zIndex: 10 }}>
+                            <TouchableOpacity onPress={closeChat} style={localStyles.headerIcon}> 
+                                <Ionicons name="chevron-back" size={24} color={isDark ? '#fff' : Data.brand.ink} /> 
+                            </TouchableOpacity>
+                        </View>
+                        
+                        <View style={{ flexDirection: 'row', alignItems: 'center', zIndex: 10 }}>
+                            {!chatDetails.isGroup && (
+                                <>
+                                    <TouchableOpacity onPress={() => handleStartCall(false)} style={localStyles.headerActionIcon}>
+                                        <Ionicons name="call-outline" size={20} color={Data.brand.blue} />
+                                    </TouchableOpacity>
+                                    <TouchableOpacity onPress={() => handleStartCall(true)} style={localStyles.headerActionIcon}>
+                                        <Ionicons name="videocam-outline" size={24} color={Data.brand.blue} />
+                                    </TouchableOpacity>
+                                </>
+                            )}
+                            <TouchableOpacity onPress={() => setShowNukeMenu(true)} style={[localStyles.headerActionIcon, { marginLeft: 8 }]}> 
+                                <Ionicons name="trash-outline" size={22} color={Data.brand.red} /> 
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    <TextInput 
+                        ref={hiddenGlobalInputRef} 
+                        style={localStyles.hiddenInput} 
+                        onChangeText={handleGlobalEmojiInput}
+                        autoCorrect={false}
+                        maxLength={2}
+                    />
+
+                    <View style={localStyles.chatContentArea}> 
+                        <FlatList
+                            ref={flatListRef}
+                            data={chatHistory}
+                            keyExtractor={(item) => String(item.id)}
+                            refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} tintColor={Data.brand.blue} />}
+                            onScroll={handleScroll}
+                            scrollEventThrottle={150}
+                            onScrollBeginDrag={dismissAll}
+                            renderItem={({ item }) => {
+                                const enriched = (item.replyToId && !item.replyTo) ? { ...item, replyTo: chatHistory.find(m => String(m.id) === String(item.replyToId) || String(m.clientId) === String(item.replyToId)) || null } : item;
+                                const reactionKey = `${safeChatId}:${item.id}`;
+                                return (
+                                    <MessageBubble 
+                                        message={enriched} 
+                                        chatId={safeChatId} 
+                                        isMyMessage={String(enriched.sender?.id) === String(user?.id)} 
+                                        isDark={isDark} 
+                                        localReactions={localReactionsMap[reactionKey] || []} 
+                                        onAddLocalReaction={(emj) => setLocalReactionsMap(prev => ({ ...prev, [reactionKey]: [...(prev[reactionKey] || []), emj] }))}
+                                        onLongPress={setSelectedMessage} 
+                                        onImagePress={setViewingImage}
+                                        isReactionOpen={reactionBarId === item.id} 
+                                        onToggleReactions={() => {
+                                            closeOverlaysOnly();
+                                            setReactionBarId(reactionBarId === item.id ? null : item.id);
+                                        }} 
+                                        onUserPress={setProfilePeekUser} 
+                                        onOpenNativeKeyboard={(msg) => {
+                                            setActiveEmojiMessage(msg);
+                                            hiddenGlobalInputRef.current?.focus();
+                                        }}
+                                    />
+                                );
+                            }}
+                            contentContainerStyle={{ paddingVertical: 15 }}
+                            keyboardShouldPersistTaps="handled"
+                            onContentSizeChange={() => { if (!isLoadingMore && !isRefreshing) flatListRef.current?.scrollToEnd({ animated: true }); }}
                         />
 
-                        {/* Chat content */}
-                        <View style={localStyles.chatContentArea}> 
-                            <FlatList
-                                ref={flatListRef}
-                                data={chatHistory}
-                                keyExtractor={(item) => String(item.id)}
-                                refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} tintColor={Data.brand.blue} />}
-                                onScroll={handleScroll}
-                                scrollEventThrottle={150}
-                                onScrollBeginDrag={dismissAll}
-                                renderItem={({ item }) => {
-                                    const enriched = (item.replyToId && !item.replyTo) ? { ...item, replyTo: chatHistory.find(m => String(m.id) === String(item.replyToId) || String(m.clientId) === String(item.replyToId)) || null } : item;
-                                    const reactionKey = `${safeChatId}:${item.id}`;
-                                    return (
-                                        <MessageBubble 
-                                            message={enriched} 
-                                            chatId={safeChatId} 
-                                            isMyMessage={String(enriched.sender?.id) === String(user?.id)} 
-                                            isDark={isDark} 
-                                            localReactions={localReactionsMap[reactionKey] || []} 
-                                            onAddLocalReaction={(emj) => setLocalReactionsMap(prev => ({ ...prev, [reactionKey]: [...(prev[reactionKey] || []), emj] }))}
-                                            onLongPress={setSelectedMessage} 
-                                            onImagePress={setViewingImage}
-                                            isReactionOpen={reactionBarId === item.id} 
-                                            onToggleReactions={() => {
-                                                closeOverlaysOnly();
-                                                setReactionBarId(reactionBarId === item.id ? null : item.id);
-                                            }} 
-                                            onUserPress={setProfilePeekUser} 
-                                            onOpenNativeKeyboard={(msg) => {
-                                                setActiveEmojiMessage(msg);
-                                                hiddenGlobalInputRef.current?.focus();
-                                            }}
-                                        />
-                                    );
+                        {!isNearBottom && (
+                            <TouchableOpacity
+                                style={[localStyles.scrollToBottomBtn, { backgroundColor: Data.brand.blue }]}
+                                onPress={() => {
+                                    flatListRef.current?.scrollToEnd({ animated: true });
+                                    handleRefresh();
                                 }}
-                                contentContainerStyle={{ paddingVertical: 15 }}
-                                keyboardShouldPersistTaps="handled"
-                                onContentSizeChange={() => { if (!isLoadingMore && !isRefreshing) flatListRef.current?.scrollToEnd({ animated: true }); }}
-                            />
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="chevron-down" size={18} color="#fff" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                    
+                    {showActionMenu && (
+                        <View style={[localStyles.actionMenu, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
+                            <TouchableOpacity style={localStyles.actionBtn} onPress={handleOpenCamera}>
+                                <View style={[localStyles.actionIconBg, { backgroundColor: '#FF2D55' }]}><Ionicons name="camera" size={24} color="#fff" /></View>
+                                <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Camera</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={localStyles.actionBtn} onPress={handlePickGallery}>
+                                <View style={[localStyles.actionIconBg, { backgroundColor: '#5856D6' }]}><Ionicons name="image" size={24} color="#fff" /></View>
+                                <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Gallery</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={localStyles.actionBtn} onPress={handlePickDocument}>
+                                <View style={[localStyles.actionIconBg, { backgroundColor: '#007AFF' }]}><Ionicons name="document-text" size={24} color="#fff" /></View>
+                                <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>File</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={localStyles.actionBtn} onPress={handleSendLocation} disabled={isFetchingLocation}>
+                                <View style={[localStyles.actionIconBg, { backgroundColor: '#34C759' }]}>
+                                    {isFetchingLocation ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="location" size={24} color="#fff" />}
+                                </View>
+                                <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Location</Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
 
-                            {/* ✅ REFRESH UX: Floating button — always reachable, no need to scroll to top */}
-                            {!isNearBottom && (
-                                <TouchableOpacity
-                                    style={[localStyles.scrollToBottomBtn, { backgroundColor: Data.brand.blue }]}
-                                    onPress={() => {
-                                        flatListRef.current?.scrollToEnd({ animated: true });
-                                        handleRefresh();
-                                    }}
-                                    activeOpacity={0.85}
-                                >
-                                    <Ionicons name="chevron-down" size={18} color="#fff" />
+                    {replyingTo && (
+                        <View style={[localStyles.editingBar, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]}>
+                            <Text style={[localStyles.editingText, { color: isDark ? '#ccc' : '#444', flex: 1 }]} numberOfLines={1}>
+                                ↩ Replying to {String(replyingTo.sender?.id) === String(user?.id) ? 'yourself' : (replyingTo.sender?.name || replyingTo.sender?.username || 'message')}
+                            </Text>
+                            <TouchableOpacity onPress={() => setReplyingTo(null)}><Ionicons name="close-circle" size={22} color="#999" /></TouchableOpacity>
+                        </View>
+                    )}
+
+                    {attachmentUri && (
+                        <View style={[localStyles.attachmentPreviewBanner, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]}>
+                            <Image source={{ uri: attachmentUri }} style={localStyles.previewImage} />
+                            <Text style={{ fontSize: 14, fontWeight: '600', color: isDark ? '#fff' : Data.brand.ink, flex: 1 }}>File Attached</Text>
+                            <TouchableOpacity onPress={() => setAttachmentUri(null)} style={{ padding: 5 }}>
+                                <Ionicons name="close-circle" size={26} color={Data.brand.red} />
+                            </TouchableOpacity>
+                        </View>
+                    )}
+
+                    <View style={[localStyles.inputAreaContainer, { backgroundColor: isDark ? '#000' : '#fff' }]}>
+                        <View style={[localStyles.floatingInputWrapper, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5', borderColor: isDark ? '#333' : '#E5E5EA' }]}>
+                            
+                            <TouchableOpacity onPress={() => { Keyboard.dismiss(); setReactionBarId(null); setShowActionMenu(!showActionMenu); }} style={localStyles.modernAttachBtn}>
+                                <Ionicons name={showActionMenu ? "close" : "add"} size={26} color={showActionMenu ? Data.brand.red : '#888'} />
+                            </TouchableOpacity>
+
+                            <TextInput 
+                                ref={textInputRef} placeholder="Message..." placeholderTextColor="#999" 
+                                style={[localStyles.textInput, { color: isDark ? '#fff' : '#000' }]} 
+                                value={chatInput} onChangeText={setChatInput} multiline={true} 
+                                onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)} 
+                                onFocus={closeOverlaysOnly} 
+                            />
+                            
+                            {chatInput.trim() || attachmentUri ? (
+                                <TouchableOpacity style={localStyles.modernSendBtn} onPress={handleSend} disabled={isSendDisabled}>
+                                    <Ionicons name={editingMessageId ? "checkmark" : "arrow-up"} size={20} color="#fff" />
+                                </TouchableOpacity>
+                            ) : (
+                                <TouchableOpacity style={localStyles.modernLikeBtn} onPress={handleSendLikeMessage}>
+                                    <Ionicons name="thumbs-up" size={26} color={Data.brand.blue} />
                                 </TouchableOpacity>
                             )}
                         </View>
-                        
-                        {showActionMenu && (
-                            <View style={[localStyles.actionMenu, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
-                                <TouchableOpacity style={localStyles.actionBtn} onPress={handleOpenCamera}>
-                                    <View style={[localStyles.actionIconBg, { backgroundColor: '#FF2D55' }]}><Ionicons name="camera" size={24} color="#fff" /></View>
-                                    <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Camera</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={localStyles.actionBtn} onPress={handlePickGallery}>
-                                    <View style={[localStyles.actionIconBg, { backgroundColor: '#5856D6' }]}><Ionicons name="image" size={24} color="#fff" /></View>
-                                    <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Gallery</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={localStyles.actionBtn} onPress={handlePickDocument}>
-                                    <View style={[localStyles.actionIconBg, { backgroundColor: '#007AFF' }]}><Ionicons name="document-text" size={24} color="#fff" /></View>
-                                    <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>File</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={localStyles.actionBtn} onPress={handleSendLocation} disabled={isFetchingLocation}>
-                                    <View style={[localStyles.actionIconBg, { backgroundColor: '#34C759' }]}>
-                                        {isFetchingLocation ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="location" size={24} color="#fff" />}
-                                    </View>
-                                    <Text style={[localStyles.actionText, { color: isDark ? '#fff' : '#333' }]}>Location</Text>
-                                </TouchableOpacity>
-                            </View>
-                        )}
-
-                        {replyingTo && (
-                            <View style={[localStyles.editingBar, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]}>
-                                <Text style={[localStyles.editingText, { color: isDark ? '#ccc' : '#444', flex: 1 }]} numberOfLines={1}>
-                                    ↩ Replying to {String(replyingTo.sender?.id) === String(user?.id) ? 'yourself' : (replyingTo.sender?.name || replyingTo.sender?.username || 'message')}
-                                </Text>
-                                <TouchableOpacity onPress={() => setReplyingTo(null)}><Ionicons name="close-circle" size={22} color="#999" /></TouchableOpacity>
-                            </View>
-                        )}
-
-                        {attachmentUri && (
-                            <View style={[localStyles.attachmentPreviewBanner, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5' }]}>
-                                <Image source={{ uri: attachmentUri }} style={localStyles.previewImage} />
-                                <Text style={{ fontSize: 14, fontWeight: '600', color: isDark ? '#fff' : Data.brand.ink, flex: 1 }}>File Attached</Text>
-                                <TouchableOpacity onPress={() => setAttachmentUri(null)} style={{ padding: 5 }}>
-                                    <Ionicons name="close-circle" size={26} color={Data.brand.red} />
-                                </TouchableOpacity>
-                            </View>
-                        )}
-
-                        <View style={[localStyles.inputAreaContainer, { backgroundColor: isDark ? '#000' : '#fff' }]}>
-                            <View style={[localStyles.floatingInputWrapper, { backgroundColor: isDark ? '#1C1C1E' : '#F0F2F5', borderColor: isDark ? '#333' : '#E5E5EA' }]}>
-                                
-                                <TouchableOpacity onPress={() => { Keyboard.dismiss(); setReactionBarId(null); setShowActionMenu(!showActionMenu); }} style={localStyles.modernAttachBtn}>
-                                    <Ionicons name={showActionMenu ? "close" : "add"} size={26} color={showActionMenu ? Data.brand.red : '#888'} />
-                                </TouchableOpacity>
-
-                                {/* ⭐️ Fixed: Focus only dismisses overlays, DOES NOT dismiss keyboard! */}
-                                <TextInput 
-                                    ref={textInputRef} placeholder="Message..." placeholderTextColor="#999" 
-                                    style={[localStyles.textInput, { color: isDark ? '#fff' : '#000' }]} 
-                                    value={chatInput} onChangeText={setChatInput} multiline={true} 
-                                    onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)} 
-                                    onFocus={closeOverlaysOnly} 
-                                />
-                                
-                                {chatInput.trim() || attachmentUri ? (
-                                    <TouchableOpacity style={localStyles.modernSendBtn} onPress={handleSend} disabled={isSendDisabled}>
-                                        <Ionicons name={editingMessageId ? "checkmark" : "arrow-up"} size={20} color="#fff" />
-                                    </TouchableOpacity>
-                                ) : (
-                                    <TouchableOpacity style={localStyles.modernLikeBtn} onPress={handleSendLikeMessage}>
-                                        <Ionicons name="thumbs-up" size={26} color={Data.brand.blue} />
-                                    </TouchableOpacity>
-                                )}
-                            </View>
-                        </View>
                     </View>
-                </TouchableWithoutFeedback>
+                </View>
             </KeyboardAvoidingView>
             
-            {/* Action Menu overlay - Click outside dismisses perfectly */}
             {selectedMessage && (
                 <TouchableOpacity style={localStyles.overlayScreen} activeOpacity={1} onPress={dismissAll}>
                     <TouchableOpacity activeOpacity={1} onPress={(e) => e.stopPropagation()} style={[localStyles.customActionBox, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
@@ -681,18 +672,15 @@ const localStyles = StyleSheet.create({
     safeArea: { flex: 1 },
     keyboardContainer: { flex: 1 },
     container: { flex: 1, justifyContent: 'flex-end' },
-    
+    hiddenInput: { position: 'absolute', width: 1, height: 1, opacity: 0 },
     modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10, paddingTop: Platform.OS === 'ios' ? 10 : 15, paddingBottom: 10, borderBottomWidth: 1, minHeight: 65, position: 'relative' },
     headerCenterTouch: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 40 },
-    headerSide: { flexDirection: 'row', alignItems: 'center', zIndex: 10 },
     headerCenterAvatar: { width: 28, height: 28, borderRadius: 14, marginBottom: 2 },
     headerTitle: { fontSize: 14, fontWeight: '800' },
     headerSubtitle: { fontSize: 10, color: '#888', fontWeight: '500' },
     headerIcon: { padding: 8 },
     headerActionIcon: { padding: 8, marginLeft: 2 },
-
     chatContentArea: { flex: 1 },
-    
     chatMessageRow: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 12 },
     messageAvatar: { width: 30, height: 30, borderRadius: 15, marginRight: 8, marginBottom: 4 },
     chatBubble: { paddingVertical: 12, paddingHorizontal: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 2, elevation: 2, borderTopLeftRadius: 22, borderTopRightRadius: 22 },
@@ -702,44 +690,33 @@ const localStyles = StyleSheet.create({
     chatBubbleTextThem: { fontSize: 16, lineHeight: 22 },
     attachmentImage: { width: 220, height: 280, borderRadius: 18, resizeMode: 'cover' },
     metaRow: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
-    
     reactionsBadge: { position: 'absolute', bottom: -14, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 15, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 4, elevation: 4, borderWidth: 1, borderColor: '#eee' },
-
-    // ✅ REFRESH UX: floating scroll-to-bottom + refresh button
     scrollToBottomBtn: { position: 'absolute', right: 16, bottom: 12, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 5, elevation: 6, zIndex: 50 },
-
-    // Reply quote styles
     replyQuote: { borderLeftWidth: 3, paddingLeft: 8, marginBottom: 6, borderRadius: 4 },
     replyQuoteAuthor: { fontSize: 11, fontWeight: '700', marginBottom: 2 },
     replyQuoteText: { fontSize: 12, lineHeight: 16 },
-
     editingBar: { paddingHorizontal: 20, paddingVertical: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopLeftRadius: 20, borderTopRightRadius: 20 },
     editingText: { fontSize: 14, fontWeight: '600' },
     attachmentPreviewBanner: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
     previewImage: { width: 50, height: 50, borderRadius: 12, marginRight: 15 },
-    
     actionMenu: { flexDirection: 'row', justifyContent: 'space-around', paddingVertical: 25, borderTopLeftRadius: 24, borderTopRightRadius: 24, shadowColor: '#000', shadowOffset: { width: 0, height: -3 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 15 },
     actionBtn: { alignItems: 'center', justifyContent: 'center' },
     actionIconBg: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginBottom: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 5, elevation: 5 },
     actionText: { fontSize: 13, fontWeight: '600' },
-
     inputAreaContainer: { paddingHorizontal: 15, paddingTop: 10, paddingBottom: Platform.OS === 'ios' ? 25 : 15 },
     floatingInputWrapper: { flexDirection: 'row', alignItems: 'flex-end', borderRadius: 30, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 5, elevation: 2 },
     modernAttachBtn: { padding: 6, justifyContent: 'center', alignItems: 'center' },
     textInput: { flex: 1, fontSize: 16, lineHeight: 22, maxHeight: 100, minHeight: 36, paddingHorizontal: 10, paddingTop: Platform.OS === 'ios' ? 10 : 8 },
     modernSendBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: Data.brand.blue, justifyContent: 'center', alignItems: 'center', marginLeft: 5 },
     modernLikeBtn: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', marginLeft: 5 },
-    
     floatingReactions: { position: 'absolute', bottom: '100%', marginBottom: 8, zIndex: 100, borderRadius: 24, padding: 10, width: 260, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.25, shadowRadius: 10, elevation: 8 },
     emojiBtn: { width: 38, height: 38, justifyContent: 'center', alignItems: 'center', margin: 3 },
     nativeEmojiPlus: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
-
     overlayScreen: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', zIndex: 999 },
     customActionBox: { width: 300, borderRadius: 24, paddingVertical: 10, shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.3, shadowRadius: 20, elevation: 15 },
     customActionBtn: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 25 },
     customActionText: { fontSize: 17, fontWeight: '600', marginLeft: 18 },
     divider: { height: 1, width: '100%' },
-
     fullScreenViewer: { flex: 1, backgroundColor: 'rgba(0,0,0,0.95)', justifyContent: 'center', alignItems: 'center' },
     viewerHeader: { position: 'absolute', top: 0, width: '100%', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: Platform.OS === 'ios' ? 50 : 20, zIndex: 10 },
     viewerIconBtn: { padding: 12, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 30 },

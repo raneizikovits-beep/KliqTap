@@ -342,7 +342,17 @@ export default function AlertsScreen({ setSecondSheet, setThirdSheet, setTab }) 
         setTab('Explore');
         break;
       case 'FOLLOW':
-        setTab('Profile');
+        // [FIX] Was setTab('Profile') — always opened the logged-in user's
+        // OWN profile tab, regardless of who the notification was about.
+        // Now opens the actual follower's profile as a sheet, same pattern
+        // ExploreScreen.js already uses (setSecondSheet({source:'Profile', userId})),
+        // matching what ProfileScreen.js reads via sheet?.userId. Falls back
+        // to the old behavior if the actor id is missing for any reason.
+        if (item.actor?.id && setSecondSheet) {
+          setSecondSheet({ source: 'Profile', userId: item.actor.id });
+        } else {
+          setTab('Profile');
+        }
         break;
       case 'AI_INSIGHT':
         setTab('BotStudio');

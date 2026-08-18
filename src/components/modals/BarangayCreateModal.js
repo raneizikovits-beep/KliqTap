@@ -1,5 +1,5 @@
 // client/src/components/modals/BarangayCreateModal.js
-// 🇵🇭 V2.0 Trust & Safety Edition: Geo-Locked & Vibe Point Economy
+// 🇵🇭 V2.1 Enterprise Edition: Geo-Locked & Vibe Point Economy (Memory-Leak Safe)
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
@@ -17,49 +17,58 @@ const PH_GOLD = '#FCD116';
 
 const NAME_MAX    = 50;
 const TAGLINE_MAX = 120;
-const BARANGAY_COST = 300; // מחיר הקמת בארנגאי
+const BARANGAY_COST = 300;
 
 export function BarangayCreateModal({ visible, onClose }) {
   const createGroup   = useAppStore(state => state.createGroup);
   const userSettings  = useAppStore(state => state.userSettings);
-  const userPoints    = useAppStore(state => state.points); // ⭐️ קריאת הנקודות של המשתמש
+  const userPoints    = useAppStore(state => state.points);
   const isDark        = userSettings?.darkMode === true;
 
   const [name,     setName]     = useState('');
   const [tagline,  setTagline]  = useState('');
   const [loading,  setLoading]  = useState(false);
   
-  // ⭐️ GPS Lock States ⭐️
   const [lockedCity, setLockedCity] = useState('Detecting Location...');
   const [lockedLat, setLockedLat]   = useState(null);
   const [lockedLng, setLockedLng]   = useState(null);
 
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
-  // ⭐️ נעילת GPS אוטומטית כשהחלון נפתח ⭐️
   useEffect(() => {
     if (!visible) return;
-    
+    let isMounted = true;
+
     const lockLocation = async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
+        if (!isMounted) return;
+
         if (status !== 'granted') {
           setLockedCity('Location Permission Denied');
           return;
         }
-        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+
+        const loc = await Location.getCurrentPositionAsync({ 
+          accuracy: Location.Accuracy.Balanced 
+        });
+        if (!isMounted) return;
+
         setLockedLat(loc.coords.latitude);
         setLockedLng(loc.coords.longitude);
 
-        // תרגום ה-GPS לעיר אמיתית
         const geo = await Location.reverseGeocodeAsync(loc.coords);
+        if (!isMounted) return;
+
         if (geo && geo.length > 0) {
           setLockedCity(geo[0].city || geo[0].subregion || geo[0].region || 'Unknown Region');
         } else {
           setLockedCity('Unknown Region');
         }
       } catch (e) {
-        setLockedCity('GPS Error');
+        if (isMounted) {
+          setLockedCity('GPS Error');
+        }
       }
     };
 
@@ -72,8 +81,12 @@ export function BarangayCreateModal({ visible, onClose }) {
       ])
     );
     loop.start();
-    return () => loop.stop();
-  }, [visible]);
+
+    return () => {
+      isMounted = false;
+      loop.stop();
+    };
+  }, [visible, pulseAnim]);
 
   const resetForm = useCallback(() => {
     setName('');
@@ -113,25 +126,22 @@ export function BarangayCreateModal({ visible, onClose }) {
           onPress: async () => {
             setLoading(true);
             try {
-              // שליחה לשרת!
               await createGroup({
                 name:        trimName,
                 description: tagline.trim() || `${trimName} — a community for ${lockedCity} residents.`,
                 category:    'BARANGAY',
                 privacy:     'Public',
-                location:    lockedCity, // העיר המאומתת!
+                location:    lockedCity,
                 latitude:    lockedLat,
                 longitude:   lockedLng,
               });
 
-              // במידה והשרת החזיר שגיאה (למשל כבר יש לו בארנגאי), ה-Catch יתפוס את זה
               Alert.alert(
                 '🏘️ Barangay Established!',
                 `Welcome, Captain of ${trimName}!\nYour community in ${lockedCity} is now live.`,
                 [{ text: 'Let\'s Go 🇵🇭', onPress: handleClose }]
               );
             } catch (err) {
-              // השגיאה שהשרת זורק אם יש לו כבר בארנגאי או אין נקודות
               const errorMsg = err?.response?.data?.message || err?.message || 'Could not establish the Barangay.';
               Alert.alert('Action Blocked', errorMsg);
             } finally {
@@ -185,7 +195,6 @@ export function BarangayCreateModal({ visible, onClose }) {
               />
               <Text style={[styles.charHint, { color: subCol }]}>{name.length}/{NAME_MAX}</Text>
 
-              {/* ⭐️ העיר ננעלת אוטומטית לפי ה-GPS ⭐️ */}
               <Text style={[styles.label, { color: subCol }]}>PHYSICAL LOCATION (LOCKED)</Text>
               <View style={[styles.inputRow, { backgroundColor: isDark ? '#1F2937' : '#E5E7EB', borderColor: borderC }]}>
                 <Ionicons name="location-sharp" size={18} color="#10B981" style={{ marginRight: 8 }} />

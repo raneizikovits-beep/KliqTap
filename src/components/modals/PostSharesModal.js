@@ -5,13 +5,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { fetchPostShares } from '../../store/social.service';
 import { useAppStore } from '../../store/useAppStore';
 
-const PostSharesModal = ({ visible, onClose, postId }) => {
+const PostSharesModal = ({ visible, onClose, postId, setProfilePeek }) => {
     const [shares, setShares] = useState([]);
     const [loading, setLoading] = useState(true);
     
-    // משיכת הגדרות עיצוב ופונקציית הניווט לפרופיל
+    // משיכת הגדרות עיצוב
     const settings = useAppStore(state => state.userSettings || {});
-    const fetchProfilePreview = useAppStore(state => state.fetchProfilePreview);
     const isDark = settings.darkMode === true;
 
     useEffect(() => {
@@ -41,12 +40,23 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
     const renderItem = ({ item }) => {
         const user = item.user;
         if (!user) return null;
-        
-        // ⭐️ התיקון: עטפנו ב-TouchableOpacity כדי לאפשר לחיצה וניווט לפרופיל
+
         return (
             <TouchableOpacity 
                 style={localStyles.userRow} 
-                onPress={() => { onClose(); fetchProfilePreview(user.id); }}
+                onPress={() => {
+                    // [CORRECTION] Was setSecondSheet({source:'Profile', userId}) —
+                    // based on a comment claiming that's "the pattern ExploreScreen/
+                    // ProfileScreen use." Having now read the full SecondSheet router
+                    // in SheetModals.js, there is NO case for sheet.source === 'Profile'
+                    // — that call went nowhere. setProfilePeek({userId}) is the
+                    // mechanism actually wired live (used 4x in SheetModals.js's own
+                    // navigation handlers), feeding ProfilePeekModal directly.
+                    onClose();
+                    if (setProfilePeek && user?.id) {
+                        setProfilePeek({ userId: user.id });
+                    }
+                }}
                 activeOpacity={0.7}
             >
                 <Image
@@ -93,7 +103,7 @@ const PostSharesModal = ({ visible, onClose, postId }) => {
                     ) : (
                         <FlatList
                             data={shares}
-                            keyExtractor={(item) => String(item.id)}
+                            keyExtractor={(item, index) => String(item?.id || item?.user?.id || index)}
                             renderItem={renderItem}
                             contentContainerStyle={localStyles.listContainer}
                             showsVerticalScrollIndicator={false}

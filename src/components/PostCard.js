@@ -1,5 +1,5 @@
 // client/src/components/PostCard.js
-// ⭐️ KliqTap V55.0 — ENTERPRISE EDITION: Bulletproof Edit Flow, Cross-Platform Media Picker & Performance Optimized ⭐️
+// ⭐️ KliqTap V56.0 — ENTERPRISE EDITION: Web Cursor Fixes, Desktop Layout Bounds & Cross-Platform Parity ⭐️
 
 import React, { useState, useRef, memo, useCallback, useEffect } from 'react';
 import {
@@ -10,7 +10,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as Clipboard from 'expo-clipboard';
-import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 עודכן ל-expo-video
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { useShallow } from 'zustand/react/shallow';
 import { brand, imageFor } from '../constants/data';
 import { styles as globalStyles } from '../constants/styles';
@@ -20,7 +20,6 @@ import { trackEvent } from '../utils/analytics';
 import PostSharesModal from './modals/PostSharesModal';
 import GiftPointsSheet from './modals/GiftPointsSheet';
 
-// ─── Trust & Safety: Report Helper ─────────────────────────────────────────
 async function _submitSecurityReport(reportedId, reason, token) {
   if (!reportedId || !token) return false;
   try {
@@ -35,7 +34,6 @@ async function _submitSecurityReport(reportedId, reason, token) {
     return resp.ok;
   } catch { return false; }
 }
-// ─────────────────────────────────────────────────────────────────────────────
 
 const { width } = Dimensions.get('window');
 
@@ -73,7 +71,6 @@ const isVideoUri = (uri) => {
   return VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
 };
 
-// ── Relative timestamp (Instagram-style) ─────────────────────────────────────
 const getRelativeTime = (dateInput) => {
   if (!dateInput) return 'Recently';
   const now = Date.now();
@@ -86,14 +83,9 @@ const getRelativeTime = (dateInput) => {
   return new Date(dateInput).toLocaleDateString([], { month: 'short', day: 'numeric' });
 };
 
-// ── Image limit per post ──────────────────────────────────────────────────────
 const MAX_IMAGES = 5;
-
-// ── Long post truncation ──────────────────────────────────────────────────────
 const MAX_COLLAPSED_LINES = 4;
 
-// ── 🆕 PostVideo Helper Component ──────────────────────────────────────────────
-// רכיב עזר שמשתמש ב-Hook החדש בצורה בטוחה כדי שאפשר יהיה לשים וידאו במערכים (כמו ב-Carousel)
 const PostVideo = memo(({ uri, style }) => {
   const player = useVideoPlayer(uri, (player) => {
     player.loop = false;
@@ -105,11 +97,10 @@ const PostVideo = memo(({ uri, style }) => {
       player={player}
       allowsFullscreen
       allowsPictureInPicture
-      contentFit="cover" // שקול ל-ResizeMode.COVER הישן
+      contentFit="cover"
     />
   );
 });
-// ─────────────────────────────────────────────────────────────────────────────
 
 const PostActionIcon = memo(({ iconName, customEmoji, count, color, onPress, onLongPress, onCountPress, size = 26, style, isDark, isActive }) => (
   <View style={[localStyles.actionIcon, style]}>
@@ -119,6 +110,7 @@ const PostActionIcon = memo(({ iconName, customEmoji, count, color, onPress, onL
       delayLongPress={250}
       activeOpacity={0.6}
       accessibilityRole="button"
+      style={Platform.OS === 'web' && { cursor: 'pointer' }}
       hitSlop={{ top: 10, bottom: 10, left: 10, right: 5 }}
     >
       {customEmoji ? (
@@ -132,7 +124,7 @@ const PostActionIcon = memo(({ iconName, customEmoji, count, color, onPress, onL
       <TouchableOpacity 
         onPress={onCountPress || onPress} 
         hitSlop={{ top: 15, bottom: 15, left: 5, right: 15 }} 
-        style={[localStyles.countBadge, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.04)' }]}
+        style={[localStyles.countBadge, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.04)' }, Platform.OS === 'web' && { cursor: 'pointer' }]}
       >
          <Text style={[localStyles.actionText, { color: isDark ? '#ccc' : '#444' }]}>{count}</Text>
       </TouchableOpacity>
@@ -226,7 +218,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
     const imageChanged = isNewImagePicked || (isImageDeleted && hasValidImage);
 
     if (textChanged || imageChanged) {
-      // 👈 תוקן: מעבירים את כל מערך התמונות החדשות
       const actuallyNewImages = isNewImagePicked ? (editImages.length > 0 ? editImages : null) : null;
       await editPost(String(post.id), editText.trim(), actuallyNewImages, isImageDeleted);
     }
@@ -504,7 +495,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
   return (
     <View style={[localStyles.cardContainer, { backgroundColor: cardBg, borderColor }]}>
       <View style={localStyles.header}>
-        <TouchableOpacity style={localStyles.headerLeft} activeOpacity={0.7} onPress={handleOpenProfile}>
+        <TouchableOpacity style={[localStyles.headerLeft, Platform.OS === 'web' && { cursor: 'pointer' }]} activeOpacity={0.7} onPress={handleOpenProfile}>
           <Image source={{ uri: avatar }} style={[localStyles.avatar, { backgroundColor: isDark ? '#333' : '#eee' }]} />
           <View style={localStyles.userInfo}>
             <View style={localStyles.usernameRow}>
@@ -521,7 +512,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
         </TouchableOpacity>
 
         {!!currentUserId && (
-          <TouchableOpacity onPress={() => setShowMenu(true)} style={localStyles.menuIcon} accessibilityLabel="Post options">
+          <TouchableOpacity onPress={() => setShowMenu(true)} style={[localStyles.menuIcon, Platform.OS === 'web' && { cursor: 'pointer' }]} accessibilityLabel="Post options">
             <Ionicons name="ellipsis-horizontal" size={24} color={isDark ? '#888' : brand.soft} />
           </TouchableOpacity>
         )}
@@ -547,7 +538,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
             {postTextContent}
           </Text>
           {isTextTruncatable && (
-            <TouchableOpacity onPress={() => setIsTextExpanded((p) => !p)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+            <TouchableOpacity onPress={() => setIsTextExpanded((p) => !p)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }} style={Platform.OS === 'web' && { cursor: 'pointer' }}>
               <Text style={[localStyles.readMoreBtn, { color: brand.blue }]}>
                 {isTextExpanded ? 'Show less' : 'Read more...'}
               </Text>
@@ -558,13 +549,12 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
 
       {mediaUris.length > 0 && (
         mediaUris.length === 1 ? (
-          // ── Single Image / Video ──
           <View style={[localStyles.naturalImageWrapper, { aspectRatio: imageAspectRatio }]}>
             {isVideoUri(mediaUris[0]) ? (
               Platform.OS === 'web' ? (
                 <video src={mediaUris[0]} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
               ) : (
-                <PostVideo uri={mediaUris[0]} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
+                <PostVideo uri={mediaUris[0]} style={localStyles.naturalImage} />
               )
             ) : (
               <Image
@@ -579,7 +569,6 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
             )}
           </View>
         ) : (
-          // ── Carousel ──
           <View>
             <FlatList
               data={mediaUris}
@@ -598,7 +587,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                     Platform.OS === 'web' ? (
                       <video src={item} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
                     ) : (
-                      <PostVideo uri={item} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
+                      <PostVideo uri={item} style={localStyles.naturalImage} />
                     )
                   ) : (
                     <Image source={{ uri: item }} style={localStyles.naturalImage} resizeMode="cover" />
@@ -638,7 +627,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                 Platform.OS === 'web' ? (
                   <video src={originalMediaUri} style={{ width: '100%', height: '100%', objectFit: 'cover' }} controls playsInline />
                 ) : (
-                  <PostVideo uri={originalMediaUri} style={localStyles.naturalImage} /> // 👈 שימוש ב-PostVideo שיצרנו
+                  <PostVideo uri={originalMediaUri} style={localStyles.naturalImage} />
                 )
               ) : (
                 <Image
@@ -685,11 +674,11 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
               ]}>
                 <View style={localStyles.vibeGrid}>
                   {VIBES.map((vibe) => (
-                    <TouchableOpacity key={vibe.id} onPress={() => handleSelectVibe(vibe.icon)} style={[localStyles.vibeOption, { backgroundColor: isDark ? '#333' : '#f8f9fa' }]}>
+                    <TouchableOpacity key={vibe.id} onPress={() => handleSelectVibe(vibe.icon)} style={[localStyles.vibeOption, { backgroundColor: isDark ? '#333' : '#f8f9fa' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                       <Text style={{ fontSize: 22 }}>{vibe.icon}</Text>
                     </TouchableOpacity>
                   ))}
-                  <TouchableOpacity onPress={triggerNativeEmojiKeyboard} style={[localStyles.vibeOption, { backgroundColor: '#FFD700', borderRadius: 20 }]}>
+                  <TouchableOpacity onPress={triggerNativeEmojiKeyboard} style={[localStyles.vibeOption, { backgroundColor: '#FFD700', borderRadius: 20 }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Ionicons name="add" size={24} color="#000" />
                   </TouchableOpacity>
                   <TextInput ref={emojiInputRef} style={{ position: 'absolute', left: -1000, width: 1, height: 1, opacity: 0 }} maxLength={2} onChangeText={onCustomEmojiTyped} autoCorrect={false} />
@@ -712,7 +701,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
             <PostActionIcon iconName="gift-outline" onPress={() => setShowGiftSheet(true)} isDark={isDark} />
           )}
         </View>
-        <TouchableOpacity onPress={handleBookmark} style={localStyles.bookmarkBtn} accessibilityLabel={isSaved ? 'Remove bookmark' : 'Save post'}>
+        <TouchableOpacity onPress={handleBookmark} style={[localStyles.bookmarkBtn, Platform.OS === 'web' && { cursor: 'pointer' }]} accessibilityLabel={isSaved ? 'Remove bookmark' : 'Save post'}>
           <Ionicons name={isSaved ? 'bookmark' : 'bookmark-outline'} size={24} color={isSaved ? brand.blue : (isDark ? '#ddd' : brand.ink)} />
         </TouchableOpacity>
       </View>
@@ -734,21 +723,21 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
           <TouchableOpacity style={[globalStyles.overlay, { backgroundColor: isDark ? 'rgba(0,0,0,0.8)' : 'rgba(0,0,0,0.5)' }]} activeOpacity={1} onPress={() => setShowShareMenu(false)}>
             <View style={[globalStyles.cardModal, localStyles.shareModalCard, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
               <Text style={[localStyles.shareTitle, { borderColor: isDark ? '#333' : '#eee', color: isDark ? '#fff' : brand.soft }]}>Share</Text>
-              <TouchableOpacity onPress={handleShareToPulse} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+              <TouchableOpacity onPress={handleShareToPulse} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                 <Ionicons name="flash" size={20} color="#E91E63" style={localStyles.shareOptionIcon} />
                 <View>
                   <Text style={[localStyles.shareOptionTitle, { color: isDark ? '#fff' : '#000' }]}>Share to Pulse</Text>
                   <Text style={[localStyles.shareOptionSub, { color: isDark ? '#888' : brand.soft }]}>Add this moment to your story</Text>
                 </View>
               </TouchableOpacity>
-              <TouchableOpacity onPress={handleRepost} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+              <TouchableOpacity onPress={handleRepost} style={[localStyles.shareOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                 <Ionicons name="repeat" size={20} color={brand.blue} style={localStyles.shareOptionIcon} />
                 <View>
                   <Text style={[localStyles.shareOptionTitle, { color: isDark ? '#fff' : '#000' }]}>Repost to my Wall</Text>
                   <Text style={[localStyles.shareOptionSub, { color: isDark ? '#888' : brand.soft }]}>Share this to your profile feed</Text>
                 </View>
               </TouchableOpacity>
-              <TouchableOpacity onPress={handleNativeShare} style={[localStyles.shareOptionRow, { borderBottomWidth: 0 }]}>
+              <TouchableOpacity onPress={handleNativeShare} style={[localStyles.shareOptionRow, { borderBottomWidth: 0 }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                 <Ionicons name="share-social" size={20} color={isDark ? '#fff' : brand.ink} style={localStyles.shareOptionIcon} />
                 <View>
                   <Text style={[localStyles.shareOptionTitle, { color: isDark ? '#fff' : '#000' }]}>Share via Apps / Copy</Text>
@@ -766,17 +755,17 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
             <View style={[globalStyles.cardModal, localStyles.menuModalCard, { backgroundColor: isDark ? '#1C1C1E' : '#fff' }]}>
               {canManage ? (
                 <>
-                  <TouchableOpacity onPress={handleOpenEdit} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                  <TouchableOpacity onPress={handleOpenEdit} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Ionicons name="pencil" size={18} color={isDark ? '#fff' : '#000'} style={localStyles.menuOptionIcon} />
                     <Text style={{ color: isDark ? '#fff' : '#000' }}>Edit Kliq Feed</Text>
                   </TouchableOpacity>
                   {!!postTextContent && (
-                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                       <Ionicons name="copy-outline" size={18} color={isDark ? '#aaa' : '#555'} style={localStyles.menuOptionIcon} />
                       <Text style={{ color: isDark ? '#ddd' : '#333' }}>Copy Text</Text>
                     </TouchableOpacity>
                   )}
-                  <TouchableOpacity onPress={handleDelete} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }]}>
+                  <TouchableOpacity onPress={handleDelete} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Ionicons name="trash" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Delete Kliq Feed</Text>
                   </TouchableOpacity>
@@ -784,16 +773,16 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
               ) : (
                 <>
                   {!!postTextContent && (
-                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                    <TouchableOpacity onPress={handleCopyText} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                       <Ionicons name="copy-outline" size={18} color={isDark ? '#aaa' : '#555'} style={localStyles.menuOptionIcon} />
                       <Text style={{ color: isDark ? '#ddd' : '#333' }}>Copy Text</Text>
                     </TouchableOpacity>
                   )}
-                  <TouchableOpacity onPress={() => handleReport('post')} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
+                  <TouchableOpacity onPress={() => handleReport('post')} style={[localStyles.menuOptionRow, { borderBottomColor: isDark ? '#333' : '#eee' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Ionicons name="alert-circle-outline" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Report Kliq Feed</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => handleReport('user')} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }]}>
+                  <TouchableOpacity onPress={() => handleReport('user')} style={[localStyles.menuOptionRow, { borderBottomWidth: 0 }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Ionicons name="flag-outline" size={18} color={brand.red} style={localStyles.menuOptionIcon} />
                     <Text style={localStyles.menuDangerText}>Report User</Text>
                   </TouchableOpacity>
@@ -815,7 +804,7 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                   <TextInput
                     style={[
                       globalStyles.input, localStyles.editInput,
-                      { backgroundColor: isDark ? '#1C1C1E' : '#F5F5F5', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#333' : '#eee', borderWidth: 1 },
+                      { backgroundColor: isDark ? '#1C1C1E' : '#F5F5F5', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#333' : '#eee', borderWidth: 1, outlineStyle: 'none' },
                     ]}
                     value={editText}
                     onChangeText={setEditText}
@@ -833,25 +822,25 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                               Platform.OS === 'web' ? (
                                 <video src={uri} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                               ) : (
-                                <PostVideo uri={uri} style={localStyles.fullImg} /> // 👈 שימוש ב-PostVideo שיצרנו
+                                <PostVideo uri={uri} style={localStyles.fullImg} />
                               )
                             ) : (
                               <Image source={{ uri }} style={localStyles.fullImg} resizeMode="cover" />
                             )}
-                            <TouchableOpacity onPress={() => removeImageInEdit(idx)} style={localStyles.editThumbClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                            <TouchableOpacity onPress={() => removeImageInEdit(idx)} style={[localStyles.editThumbClose, Platform.OS === 'web' && { cursor: 'pointer' }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                               <Ionicons name="close-circle" size={22} color="#fff" />
                             </TouchableOpacity>
                           </View>
                         ))}
                         {editImages.length < MAX_IMAGES && (
-                          <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.editThumbAdd, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }]}>
+                          <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.editThumbAdd, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                             <Ionicons name="add" size={28} color={brand.blue} />
                           </TouchableOpacity>
                         )}
                       </ScrollView>
                     )}
                     {editImages.length === 0 && (
-                      <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.addPhotoBtn, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }]} activeOpacity={0.8}>
+                      <TouchableOpacity onPress={pickImageForEdit} style={[localStyles.addPhotoBtn, { backgroundColor: isDark ? '#102A43' : '#F0F8FF', borderColor: brand.blue }, Platform.OS === 'web' && { cursor: 'pointer' }]} activeOpacity={0.8}>
                         <Ionicons name="images" size={24} color={brand.blue} />
                         <Text style={localStyles.addPhotoText}>Add Photos / Videos (up to {MAX_IMAGES})</Text>
                       </TouchableOpacity>
@@ -860,10 +849,10 @@ const PostCard = ({ post, onOpenProfile, onOpenComments, onOpenLikes, isDark }) 
                 </ScrollView>
 
                 <View style={[localStyles.editFooter, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderTopColor: isDark ? '#333' : '#eee' }]}>
-                  <TouchableOpacity onPress={() => setShowEditModal(false)} style={[localStyles.editCancelBtn, { backgroundColor: isDark ? '#333' : '#f0f2f5' }]}>
+                  <TouchableOpacity onPress={() => setShowEditModal(false)} style={[localStyles.editCancelBtn, { backgroundColor: isDark ? '#333' : '#f0f2f5' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Text style={[localStyles.editCancelText, { color: isDark ? '#ddd' : '#444' }]}>Cancel</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={[localStyles.editSaveBtn, { backgroundColor: isDark ? '#fff' : brand.ink }]} onPress={handleEditSave}>
+                  <TouchableOpacity style={[localStyles.editSaveBtn, { backgroundColor: isDark ? '#fff' : brand.ink }, Platform.OS === 'web' && { cursor: 'pointer' }]} onPress={handleEditSave}>
                     <Text style={[localStyles.editSaveText, { color: isDark ? '#000' : '#fff' }]}>Save Changes</Text>
                   </TouchableOpacity>
                 </View>
@@ -887,7 +876,7 @@ export default memo(PostCard);
 const localStyles = StyleSheet.create({
   flexOne: { flex: 1 },
   fullImg: { width: '100%', height: '100%' },
-  cardContainer: { marginBottom: 10, borderTopWidth: 1, borderBottomWidth: 1, paddingBottom: 8 },
+  cardContainer: { marginBottom: 10, borderTopWidth: 1, borderBottomWidth: 1, paddingBottom: 8, width: '100%', maxWidth: Platform.OS === 'web' ? 800 : '100%', alignSelf: 'center' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12 },
   headerLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
   avatar: { width: 40, height: 40, borderRadius: 20 },
@@ -965,7 +954,6 @@ const localStyles = StyleSheet.create({
   editThumbClose: { position: 'absolute', top: 4, right: 4, zIndex: 10 },
   editThumbAdd: { width: 90, height: 90, borderRadius: 12, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
 
-  // Carousel
   carouselItem: { height: 280, backgroundColor: 'transparent', overflow: 'hidden' },
   carouselDots: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 8, gap: 6 },
   carouselDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(0,0,0,0.2)' },
@@ -973,7 +961,6 @@ const localStyles = StyleSheet.create({
   carouselCounter: { position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3 },
   carouselCounterText: { color: '#fff', fontSize: 12, fontWeight: '700' },
 
-  // Copy feedback toast
   copyToast: { position: 'absolute', bottom: 60, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(0,0,0,0.75)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, zIndex: 99 },
   copyToastText: { color: '#fff', fontSize: 13, fontWeight: '700' },
 });

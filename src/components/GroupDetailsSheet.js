@@ -1,18 +1,5 @@
 // client/src/components/GroupDetailsSheet.js
-// ⭐️ V23.1 — DRY isMember + real member avatars + memoized empty state ⭐️
-//
-// [V23.1 CHANGES — Engineering Audit Fixes]:
-//   [FIX DRY]    isMember now uses isUserMemberOfGroup imported from GroupCard.
-//                GroupCard's comment explicitly noted this should be shared here;
-//                GroupDetailsSheet was re-implementing the same logic with a weaker
-//                guard (no Array.isArray check, no String() wrapping on userId).
-//   [FIX DEMO]   Mini-avatars in hero header now render real group member avatars
-//                instead of imageFor('Member1/2/3') placeholder callouts.
-//   [FIX PERF]   renderEmptyComponent converted to useCallback — plain functions
-//                passed to FlatList's ListEmptyComponent cause unnecessary unmount/
-//                remount of the empty view on every parent render.
-//
-// [V23.0 — WEB FIX]: Working Delete Button on Chrome + Full Logic Sync
+// ⭐️ V25.1 ENTERPRISE: Perfect Web Column UI & Group Post Likes Modal Wired ⭐️
 
 import React, { useState, useEffect, useCallback, memo, useMemo, useRef } from 'react';
 import { 
@@ -26,13 +13,12 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { styles as globalStyles } from '../constants/styles';
 import { brand, imageFor } from '../constants/data';
 import PostCard from './PostCard';
-import { isUserMemberOfGroup } from './GroupCard'; // [FIX DRY] shared helper; avoids duplicate logic
+import { isUserMemberOfGroup } from './GroupCard'; 
 import { useAppStore } from '../store/useAppStore'; 
 import { GroupSettingsModal } from './modals/GroupSettingsModal'; 
-import { trackEvent } from '../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { PostLikesModal } from './modals/PostLikesModal'; // ⭐️ הוספת ייבוא חלונית הלייקים
+import { trackEvent } from '../utils/analytics';
 
-
-// ─── Security Report Helper (same as PostCard) ───────────────────────────────
 async function _submitSecurityReport(reportedId, reason, token) {
     if (!reportedId || !token) return false;
     try {
@@ -44,10 +30,8 @@ async function _submitSecurityReport(reportedId, reason, token) {
         return resp.ok;
     } catch { return false; }
 }
-// ─────────────────────────────────────────────────────────────────────────────
 
 const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall, onClose, onOpenAvatar }) => {
-    
     const user = useAppStore(state => state.user);
     const userSettings = useAppStore(state => state.userSettings); 
     const isDark = userSettings?.darkMode === true;
@@ -66,12 +50,12 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
     const token = useAppStore(state => state.token);
 
     const [isReporting, setIsReporting] = useState(false);
-
     const [currentTab, setCurrentTab] = useState('feed'); 
     const [newPostText, setNewPostText] = useState('');
     const [localPosting, setLocalPosting] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+    const [likesPostId, setLikesPostId] = useState(null); // ⭐️ State עבור מזהה הפוסט שצופים בלייקים שלו
     
     const flatListRef = useRef(null);
 
@@ -82,8 +66,6 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
     const currentUserId = String(user?.id || '');
     const groupOwnerId = String(group?.ownerId || '');
     
-    // [FIX DRY] Previously duplicated inline logic from GroupCard with a weaker guard.
-    // isUserMemberOfGroup uses Array.isArray() and String() on both sides consistently.
     const isMember = useMemo(
         () => isUserMemberOfGroup(group, currentUserId),
         [group, currentUserId]
@@ -94,11 +76,9 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         return (groupOwnerId === currentUserId) || (group.members?.some(m => String(m.userId) === currentUserId && m.isAdmin));
     }, [groupOwnerId, currentUserId, group]);
 
-    // Barangay detection — drives all UI variations below.
     const isBarangay = group?.category === 'BARANGAY';
 
-    // Tab labels differ for barangay: bulletin board feel instead of generic group.
-    const TABS        = isBarangay
+    const TABS = isBarangay
         ? ['feed', 'notices', 'kapwa', 'chat', 'members']
         : ['feed', 'events',  'chat',  'members'];
 
@@ -148,7 +128,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         }
         setLocalPosting(true);
         try {
-            trackEvent('group_post_created', { groupId: groupId }); // 👈 הדיווח על פוסט בקהילה
+            trackEvent('group_post_created', { groupId: groupId });
             await createPost(newPostText.trim(), groupId);
             setNewPostText('');
             if (flatListRef.current) {
@@ -166,40 +146,37 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             if (isMember) {
                 if (Platform.OS === 'web') {
                     if (window.confirm("Leave Community? Are you sure?")) {
-                        trackEvent('group_left', { groupId: groupId }); // 👈 מעקב נטישת קהילה
+                        trackEvent('group_left', { groupId: groupId });
                         leaveGroup(groupId);
                     }
                 } else {
                     Alert.alert("Leave Community", "Are you sure?", [
                         { text: "Cancel", style: "cancel" },
                         { text: "Leave", style: 'destructive', onPress: () => {
-                            trackEvent('group_left', { groupId: groupId }); // 👈 מעקב נטישת קהילה
+                            trackEvent('group_left', { groupId: groupId });
                             leaveGroup(groupId);
                         }}
                     ]);
                 }
             } else {
                 await joinGroup(groupId);
-                trackEvent('group_joined', { groupId: groupId }); // 👈 מעקב הצטרפות לקהילה
+                trackEvent('group_joined', { groupId: groupId });
                 Alert.alert("Joined!", "Welcome to the community.");
             }
         } catch (e) { Alert.alert("Error", "Action failed."); }
     }, [isMember, groupId, joinGroup, leaveGroup]);
     
-    // ⭐️ התיקון המרכזי עבור כרום: תמיכה במחיקה בדפדפן ⭐️
     const handleDeleteGroupWrapper = useCallback(() => {
         const title = "Delete Community";
         const message = "Are you absolutely sure? This action cannot be undone.";
 
         if (Platform.OS === 'web') {
-            // שימוש בתיבת אישור של הדפדפן
             const confirmed = window.confirm(`${title}\n\n${message}`);
             if (confirmed) {
                 deleteGroup(groupId);
                 if (onClose) onClose();
             }
         } else {
-            // שימוש בהתראה המקורית של הנייטיב
             Alert.alert(title, message, [
                 { text: "Cancel", style: "cancel" },
                 { text: "Delete", style: "destructive", onPress: async () => {
@@ -209,7 +186,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             ]);
         }
     }, [groupId, deleteGroup, onClose]);
-    
+
     const handleOpenProfilePeek = useCallback((userObject) => {
         setProfilePeekUser(userObject);
     }, [setProfilePeekUser]);
@@ -219,14 +196,8 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         else Alert.alert("Join Chat", "You must join to access the chat.");
     }, [isMember, groupId, openChat]);
 
-    // ── Report group / group owner ────────────────────────────────────────
-    // [FIX] Reordered below — _doGroupReport must be declared BEFORE
-    // handleReportGroup so the latter's dependency array can safely reference
-    // it (referencing a `const` before its declaration in the same scope
-    // throws "Cannot access before initialization").
     const _doGroupReport = useCallback(async (reason) => {
         if (isReporting) return;
-        // Report the group owner / admin as the responsible party
         const reportedId = groupOwnerId || group?.createdBy;
         if (!reportedId) {
             Alert.alert('Error', 'Could not identify the community owner.');
@@ -242,15 +213,6 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         }
     }, [groupOwnerId, group, token, isReporting]);
 
-    // [FIX] Was `useCallback(() => {...}, [])` — an empty dependency array
-    // permanently froze this closure to whichever _doGroupReport existed at
-    // the FIRST render, even though _doGroupReport itself correctly recomputes
-    // whenever groupOwnerId/group/token/isReporting change (e.g. if `group`
-    // arrives as a minimal stub and gets enriched by a later fetch while this
-    // sheet stays open, or token changes after a re-auth). Tapping a report
-    // reason would then call a stale _doGroupReport carrying stale owner/token
-    // data. Now correctly depends on _doGroupReport, so it always calls the
-    // current, correctly-bound version.
     const handleReportGroup = useCallback(() => {
         Alert.alert(
             'Report Community',
@@ -264,7 +226,18 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             ],
         );
     }, [_doGroupReport]);
-    // ─────────────────────────────────────────────────────────────────────
+
+    const handleCreateEvent = useCallback(() => {
+        if (!isMember) {
+            Alert.alert("Join Community", "You must be a member to create events.");
+            return;
+        }
+        if (setThirdSheet) {
+            setThirdSheet({ source: 'CreateEvent', group });
+        } else {
+            Alert.alert('Create Event', 'Opening event creator...');
+        }
+    }, [isMember, setThirdSheet, group]);
 
     const listData = useMemo(() => {
         if (currentTab === 'feed') return currentGroupPosts;
@@ -274,8 +247,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
 
     const listHeader = useMemo(() => {
         return (
-            <View>
-                {/* 🇵🇭 Philippine flag stripe — barangay only */}
+            <View style={{ width: '100%' }}>
                 {isBarangay && (
                     <View style={{ flexDirection: 'row', height: 5 }}>
                         <View style={{ flex: 1, backgroundColor: '#0038A8' }} />
@@ -286,31 +258,30 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 <ImageBackground source={{ uri: groupImg }} style={localStyles.heroHeader}>
                     <LinearGradient colors={['rgba(0,0,0,0.1)', 'rgba(0,0,0,0.8)']} style={localStyles.heroGradient}>
                         <View style={localStyles.topBar}>
-                            <TouchableOpacity onPress={onClose} style={localStyles.glassBtn}>
+                            <TouchableOpacity onPress={onClose} style={[localStyles.glassBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                                 <Ionicons name="arrow-back" size={24} color="#fff" />
                             </TouchableOpacity>
                             <View style={localStyles.actionIconsRow}>
                                 {isAdmin && (
-                                    <TouchableOpacity onPress={handleUpdateImage} style={localStyles.glassBtn}>
+                                    <TouchableOpacity onPress={handleUpdateImage} style={[localStyles.glassBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                                         <Ionicons name="camera" size={22} color="#fff" />
                                     </TouchableOpacity>
                                 )}
                                 {isAdmin && (
-                                    <TouchableOpacity onPress={() => setIsSettingsOpen(true)} style={localStyles.glassBtn}>
+                                    <TouchableOpacity onPress={() => setIsSettingsOpen(true)} style={[localStyles.glassBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                                         <Ionicons name="settings-outline" size={22} color="#fff" />
                                     </TouchableOpacity>
                                 )}
                                 {isAdmin && (
-                                    <TouchableOpacity onPress={handleDeleteGroupWrapper} style={[localStyles.glassBtn, localStyles.deleteBtn]}>
+                                    <TouchableOpacity onPress={handleDeleteGroupWrapper} style={[localStyles.glassBtn, localStyles.deleteBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                                         <Ionicons name="trash-outline" size={22} color="#fff" />
                                     </TouchableOpacity>
                                 )}
-                                {/* Report button — visible to non-admin logged-in users */}
                                 {!isAdmin && !!currentUserId && (
                                     <TouchableOpacity
                                         onPress={handleReportGroup}
                                         disabled={isReporting}
-                                        style={[localStyles.glassBtn, { backgroundColor: 'rgba(255,59,48,0.35)' }]}
+                                        style={[localStyles.glassBtn, { backgroundColor: 'rgba(255,59,48,0.35)' }, Platform.OS === 'web' && { cursor: 'pointer' }]}
                                         accessibilityLabel="Report this community"
                                     >
                                         {isReporting
@@ -336,7 +307,6 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                             
                             <View style={localStyles.statsRow}>
                                 <View style={localStyles.avatarsRow}>
-                                    {/* [FIX DEMO] Show real member avatars instead of imageFor('Member1/2/3') placeholders */}
                                 {(group?.members || []).slice(0, 3).map((m, idx) => {
                                     const memberUser = m.user || m;
                                     const avatarUri  = memberUser.avatarUrl || memberUser.profilePic || memberUser.avatar
@@ -360,6 +330,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                                         localStyles.joinBtn,
                                         isMember && localStyles.joinedBtn,
                                         isBarangay && isMember && { borderColor: '#0038A8' },
+                                        Platform.OS === 'web' && { cursor: 'pointer' }
                                     ]}
                                     onPress={handleMembership}
                                 >
@@ -387,7 +358,11 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                     keyboardShouldPersistTaps="handled"
                 >
                     {TABS.map(tab => (
-                        <TouchableOpacity key={tab} style={[localStyles.tab, currentTab === tab && localStyles.activeTab]} onPress={() => setCurrentTab(tab)}>
+                        <TouchableOpacity 
+                            key={tab} 
+                            style={[localStyles.tab, currentTab === tab && localStyles.activeTab, Platform.OS === 'web' && { cursor: 'pointer' }]} 
+                            onPress={() => setCurrentTab(tab)}
+                        >
                             <Text style={[localStyles.tabText, { color: isDark ? '#aaa' : '#888' }, currentTab === tab && localStyles.activeTabText]}>
                                 {TAB_LABELS[tab]}
                             </Text>
@@ -397,7 +372,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
 
                 {currentTab === 'members' && (
                     <View style={localStyles.membersHeaderBox}>
-                        <TouchableOpacity style={localStyles.voiceBtn} onPress={() => openVoiceCall && openVoiceCall(groupId)}>
+                        <TouchableOpacity style={[localStyles.voiceBtn, Platform.OS === 'web' && { cursor: 'pointer' }]} onPress={() => openVoiceCall && openVoiceCall(groupId)}>
                             <View style={localStyles.voiceIconBox}><Text style={localStyles.emojiIcon}>🎤</Text></View>
                             <View style={localStyles.btnTextCol}>
                                 <Text style={localStyles.btnTitle}>Join Voice Room</Text>
@@ -406,7 +381,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                             <Ionicons name="chevron-forward" size={24} color="#fff" style={localStyles.chevron} />
                         </TouchableOpacity>
 
-                        <TouchableOpacity style={[localStyles.voiceBtn, localStyles.videoBtnModifier]} onPress={() => openVideoCall && openVideoCall(groupId)}>
+                        <TouchableOpacity style={[localStyles.voiceBtn, localStyles.videoBtnModifier, Platform.OS === 'web' && { cursor: 'pointer' }]} onPress={() => openVideoCall && openVideoCall(groupId)}>
                             <View style={localStyles.voiceIconBox}><Ionicons name="videocam" size={20} color="#fff" /></View>
                             <View style={localStyles.btnTextCol}>
                                 <Text style={localStyles.btnTitle}>Join Video Room</Text>
@@ -420,10 +395,19 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 )}
             </View>
         );
-    }, [groupImg, groupName, isMember, isAdmin, isBarangay, TABS, TAB_LABELS, currentTab, groupOwnerId, currentUserId, isDark, group, handleDeleteGroupWrapper, handleUpdateImage, onClose, handleMembership]);
+    }, [groupImg, groupName, isMember, isAdmin, isBarangay, TABS, TAB_LABELS, currentTab, groupOwnerId, currentUserId, isDark, group, handleDeleteGroupWrapper, handleUpdateImage, onClose, handleMembership, isReporting, handleReportGroup]);
 
     const renderListItem = useCallback(({ item, index }) => {
-        if (currentTab === 'feed') return <PostCard post={item} user={user} onOpenProfile={handleOpenProfilePeek} onOpenComments={() => setThirdSheet && setThirdSheet({ source: "Comments", post: item })} isDark={isDark} />; 
+        if (currentTab === 'feed') return (
+            <PostCard 
+                post={item} 
+                user={user} 
+                onOpenProfile={handleOpenProfilePeek} 
+                onOpenComments={() => setThirdSheet && setThirdSheet({ source: "Comments", post: item })} 
+                onOpenLikes={(pId) => setLikesPostId(pId)} // ⭐️ העברת הקריאה לפתיחת חלונית הלייקים
+                isDark={isDark} 
+            />
+        ); 
         
         if (currentTab === 'members') {
             const memberUser = item.user || item; 
@@ -437,7 +421,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
 
             return (
                 <View style={[localStyles.memberRow, { borderBottomColor: isDark ? '#333' : '#eee' }]}>
-                    <TouchableOpacity onPress={() => handleOpenProfilePeek(memberUser)}>
+                    <TouchableOpacity onPress={() => handleOpenProfilePeek(memberUser)} style={Platform.OS === 'web' && { cursor: 'pointer' }}>
                         <Image source={{ uri: memberAvatar }} style={localStyles.memberAvatar} />
                     </TouchableOpacity>
                     
@@ -448,7 +432,7 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
 
                     {!isMe && (
                         <TouchableOpacity 
-                            style={[localStyles.memberChatBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.04)' }]} 
+                            style={[localStyles.memberChatBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.04)' }, Platform.OS === 'web' && { cursor: 'pointer' }]} 
                             onPress={async () => {
                                 if (startDirectChat) {
                                     await startDirectChat(memberUser);
@@ -469,23 +453,27 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             <View style={localStyles.staticTabContainer}>
                 <Text style={[globalStyles.h1, localStyles.marginBottom12, { color: isDark ? '#fff' : '#000' }]}>Community Events</Text>
                 {isMember && (
-                    <TouchableOpacity style={[globalStyles.primaryBtn, localStyles.createEventBtn]}>
+                    <TouchableOpacity 
+                        style={[globalStyles.primaryBtn, localStyles.createEventBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
+                        onPress={handleCreateEvent}
+                        activeOpacity={0.8}
+                    >
                         <Ionicons name="calendar-outline" size={20} color="#fff" style={localStyles.marginRight8} />
                         <Text style={localStyles.btnFontWhite}>Create New Event</Text>
                     </TouchableOpacity>
                 )}
             </View>
         );
+
         if (currentTab === 'chat') return (
             <View style={localStyles.staticTabContainer}>
                 <Text style={[globalStyles.h1, localStyles.marginBottom12, { color: isDark ? '#fff' : '#000' }]}>Community Chat</Text>
-                <TouchableOpacity onPress={handleOpenGroupChat} style={[globalStyles.primaryBtn, localStyles.marginTop20]}>
+                <TouchableOpacity onPress={handleOpenGroupChat} style={[globalStyles.primaryBtn, localStyles.marginTop20, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                     <Text style={localStyles.btnFontWhite}>{isMember ? 'Open Chat Room' : 'Join Community to Chat'}</Text>
                 </TouchableOpacity>
             </View>
         );
 
-        // ── Barangay-only tabs ────────────────────────────────────────────────
         if (currentTab === 'notices') return (
             <View style={localStyles.staticTabContainer}>
                 <View style={localStyles.noticesHeader}>
@@ -501,8 +489,8 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 </View>
                 {isAdmin && (
                     <TouchableOpacity
-                        style={localStyles.noticesPostBtn}
-                        onPress={() => {}}
+                        style={[localStyles.noticesPostBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}
+                        onPress={handleCreateEvent}
                     >
                         <Ionicons name="megaphone-outline" size={18} color="#fff" />
                         <Text style={localStyles.noticesPostBtnText}>Post Announcement</Text>
@@ -535,11 +523,11 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
                 </View>
                 {isMember && (
                     <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
-                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#0038A8' }]}>
+                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#0038A8' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                             <Ionicons name="hand-left-outline" size={16} color="#fff" />
                             <Text style={localStyles.kapwaBtnText}>I Need Help</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#16A34A' }]}>
+                        <TouchableOpacity style={[localStyles.kapwaBtn, { backgroundColor: '#16A34A' }, Platform.OS === 'web' && { cursor: 'pointer' }]}>
                             <Ionicons name="heart-outline" size={16} color="#fff" />
                             <Text style={localStyles.kapwaBtnText}>I Can Help</Text>
                         </TouchableOpacity>
@@ -558,10 +546,8 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
         );
 
         return null;
-    }, [currentTab, user, handleOpenProfilePeek, setThirdSheet, isMember, handleOpenGroupChat, isDark, currentUserId, startDirectChat, onClose]);
+    }, [currentTab, user, handleOpenProfilePeek, setThirdSheet, isMember, handleOpenGroupChat, isDark, currentUserId, startDirectChat, onClose, handleCreateEvent, isAdmin]);
 
-    // [FIX PERF] Plain function reference changes on every render, causing FlatList to
-    // unmount and remount the empty view unnecessarily. useCallback stabilises it.
     const renderEmptyComponent = useCallback(() => {
         if (currentTab === 'feed') {
             if (isGroupPostsLoading) return <ActivityIndicator size="large" color={brand.blue} style={localStyles.marginTop20} />;
@@ -585,49 +571,61 @@ const GroupDetailsSheet = ({ group, setThirdSheet, openVoiceCall, openVideoCall,
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 80} 
         >
-            <View style={[localStyles.container, { backgroundColor: isDark ? '#000' : '#f9f9f9' }]}> 
-                <FlatList
-                    ref={flatListRef}
-                    data={listData}
-                    keyExtractor={(item, index) => String(item.id || item.userId || `static-${index}`)}
-                    renderItem={renderListItem}
-                    ListHeaderComponent={listHeader}
-                    ListEmptyComponent={renderEmptyComponent}
-                    contentContainerStyle={localStyles.listContent}
-                    refreshing={refreshing}
-                    onRefresh={currentTab === 'feed' ? onRefresh : undefined}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                    removeClippedSubviews={true}
-                    initialNumToRender={10}
-                    maxToRenderPerBatch={10}
-                    windowSize={5}
-                />
+            <View style={[localStyles.rootContainer, { backgroundColor: isDark ? '#000' : '#F0F2F5' }]}> 
+                <View style={[localStyles.webColumn, { backgroundColor: isDark ? '#121212' : '#fff', borderColor: isDark ? '#333' : '#E5E5EA' }]}>
+                    
+                    <FlatList
+                        ref={flatListRef}
+                        data={listData}
+                        keyExtractor={(item, index) => String(item.id || item.userId || `static-${index}`)}
+                        renderItem={renderListItem}
+                        ListHeaderComponent={listHeader}
+                        ListEmptyComponent={renderEmptyComponent}
+                        contentContainerStyle={localStyles.listContent}
+                        refreshing={refreshing}
+                        onRefresh={currentTab === 'feed' ? onRefresh : undefined}
+                        showsVerticalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
+                        removeClippedSubviews={Platform.OS !== 'web'} 
+                        initialNumToRender={10}
+                        maxToRenderPerBatch={10}
+                        windowSize={5}
+                    />
 
-                {currentTab === 'feed' && isMember && (
-                    <View style={[localStyles.stickyComposeBox, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderColor: isDark ? '#333' : '#eee' }]}>
-                        <Image source={{ uri: user?.avatarUrl || imageFor(user?.username) }} style={localStyles.composeAvatar} />
-                        <TextInput 
-                            placeholder="Share something with the community..."
-                            placeholderTextColor={isDark ? "#888" : "#999"}
-                            style={[localStyles.composeInput, { backgroundColor: isDark ? '#333' : '#f5f5f5', color: isDark ? '#fff' : '#000' }]}
-                            multiline 
-                            value={newPostText} 
-                            onChangeText={setNewPostText}
-                        />
-                        {newPostText.trim().length > 0 && (
-                            <TouchableOpacity onPress={handlePostSubmit} disabled={localPosting} style={localStyles.sendBtn}>
-                                {localPosting ? <ActivityIndicator size="small" color={brand.blue}/> : <Ionicons name="send" size={24} color={brand.blue} />}
-                            </TouchableOpacity>
-                        )}
-                    </View>
-                )}
+                    {currentTab === 'feed' && isMember && (
+                        <View style={[localStyles.stickyComposeBox, { backgroundColor: isDark ? '#1C1C1E' : '#fff', borderTopColor: isDark ? '#333' : '#eee' }]}>
+                            <Image source={{ uri: user?.avatarUrl || imageFor(user?.username) }} style={localStyles.composeAvatar} />
+                            <TextInput 
+                                placeholder="Share something with the community..."
+                                placeholderTextColor={isDark ? "#888" : "#999"}
+                                style={[localStyles.composeInput, { backgroundColor: isDark ? '#333' : '#f5f5f5', color: isDark ? '#fff' : '#000', outlineStyle: 'none' }]}
+                                multiline 
+                                value={newPostText} 
+                                onChangeText={setNewPostText}
+                            />
+                            {newPostText.trim().length > 0 && (
+                                <TouchableOpacity onPress={handlePostSubmit} disabled={localPosting} style={[localStyles.sendBtn, Platform.OS === 'web' && { cursor: 'pointer' }]}>
+                                    {localPosting ? <ActivityIndicator size="small" color={brand.blue}/> : <Ionicons name="send" size={24} color={brand.blue} />}
+                                </TouchableOpacity>
+                            )}
+                        </View>
+                    )}
+
+                </View>
 
                 <GroupSettingsModal 
                     group={group}
                     isVisible={isSettingsOpen}
                     onClose={() => setIsSettingsOpen(false)}
                     onSave={updateGroupDetails} 
+                />
+
+                {/* ⭐️ חלונית רשימת הלייקים */}
+                <PostLikesModal
+                    postId={likesPostId}
+                    visible={!!likesPostId}
+                    onClose={() => setLikesPostId(null)}
+                    isDark={isDark}
                 />
             </View>
         </KeyboardAvoidingView>
@@ -638,8 +636,21 @@ export default memo(GroupDetailsSheet);
 
 const localStyles = StyleSheet.create({
     keyboardContainer: { flex: 1 },
-    container: { flex: 1 },
-    listContent: { paddingBottom: 20 },
+    
+    rootContainer: { 
+        flex: 1, 
+        alignItems: Platform.OS === 'web' ? 'center' : 'stretch', 
+    },
+    webColumn: { 
+        flex: 1, 
+        width: '100%', 
+        maxWidth: Platform.OS === 'web' ? 680 : '100%', 
+        borderLeftWidth: Platform.OS === 'web' ? 1 : 0,
+        borderRightWidth: Platform.OS === 'web' ? 1 : 0,
+        overflow: 'hidden',
+    },
+
+    listContent: { paddingBottom: 20, width: '100%' },
     heroHeader: { width: '100%', height: 260 },
     heroGradient: { flex: 1, justifyContent: 'space-between', padding: 20 },
     topBar: { flexDirection: 'row', justifyContent: 'space-between', marginTop: Platform.OS === 'ios' ? 30 : 10 },
@@ -676,7 +687,8 @@ const localStyles = StyleSheet.create({
         shadowOffset: { width: 0, height: -2 },
         shadowOpacity: 0.05,
         shadowRadius: 5,
-        elevation: 10
+        elevation: 10,
+        width: '100%',
     },
     composeAvatar: { width: 36, height: 36, borderRadius: 18, marginRight: 10, marginBottom: 5 },
     composeInput: { 
@@ -715,7 +727,6 @@ const localStyles = StyleSheet.create({
     emptyDesc: { marginTop: 5 },
     loadingText: { marginTop: 10, textAlign: 'center' },
 
-    // ── Notices tab (barangay) ───────────────────────
     noticesHeader:  { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
     noticesIcon:    { fontSize: 32 },
     noticesTitle:   { fontSize: 16, fontWeight: '800' },
@@ -724,7 +735,6 @@ const localStyles = StyleSheet.create({
     noticesPostBtnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
     noticesEmpty:   { alignItems: 'center', paddingVertical: 40 },
 
-    // ── Kapwa tab (barangay) ────────────────────────
     kapwaBtn:       { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 12, paddingVertical: 12 },
     kapwaBtnText:   { color: '#fff', fontWeight: '800', fontSize: 13 },
 

@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert, FlatList, RefreshControl, StyleSheet, Text, TextInput,
-  TouchableOpacity, View, Image, SafeAreaView, Platform
+  TouchableOpacity, View, Image, SafeAreaView, Platform, Modal, ActivityIndicator
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Data from '../constants/data';
@@ -33,11 +33,38 @@ export default function MessagesScreen({ messageTab, setMessageTab, openChat }) 
   const {
     user, refreshAllData, chatHistory, deleteChatConversation, groups,
     userCache = {}, resolveUser, getOtherUserIdInDM, chatMetadata,
-    userSettings, startCall
+    userSettings, startCall,
+    // [FIX] Added for the "New Message" picker — searchUsers/startDirectChat
+    // already exist and are already proven working (startDirectChat is the
+    // same action ProfileScreen.js's "Message" button uses). They just had
+    // no UI entry point from this screen until now.
+    searchUsers, searchResults = [], isSearchingUsers, startDirectChat,
   } = useAppStore();
 
   const isDark = userSettings?.darkMode === true;
   const { scrollProps, fab } = useScrollToTop({ isDark });
+
+  // ── New Message picker ────────────────────────────────────────
+  const [newMessageOpen, setNewMessageOpen] = useState(false);
+  const [newMsgQuery, setNewMsgQuery] = useState('');
+
+  useEffect(() => {
+    if (!newMessageOpen) return;
+    const t = setTimeout(() => {
+      if (searchUsers) searchUsers(newMsgQuery);
+    }, 300); // debounced — avoids firing a request on every keystroke
+    return () => clearTimeout(t);
+  }, [newMsgQuery, newMessageOpen, searchUsers]);
+
+  const closeNewMessage = useCallback(() => {
+    setNewMessageOpen(false);
+    setNewMsgQuery('');
+  }, []);
+
+  const handleSelectNewMessageUser = useCallback((selectedUser) => {
+    closeNewMessage();
+    if (startDirectChat) startDirectChat(selectedUser);
+  }, [closeNewMessage, startDirectChat]);
   const displayName = user?.name || user?.username || 'User';
   const [searchText, setSearchText] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -238,7 +265,11 @@ export default function MessagesScreen({ messageTab, setMessageTab, openChat }) 
       <View style={localStyles.headerArea}>
         <View style={localStyles.headerTopRow}>
           <Text style={[localStyles.headerTitle, { color: isDark ? '#fff' : '#000' }]}>{displayName}</Text>
-          <TouchableOpacity style={[localStyles.newMsgBtn, { backgroundColor: Data.brand.blue }]}>
+          <TouchableOpacity
+            style={[localStyles.newMsgBtn, { backgroundColor: Data.brand.blue }]}
+            onPress={() => setNewMessageOpen(true)}
+            accessibilityLabel="New message"
+          >
             <Ionicons name="create" size={20} color="#fff" />
           </TouchableOpacity>
         </View>
@@ -295,11 +326,86 @@ export default function MessagesScreen({ messageTab, setMessageTab, openChat }) 
         showsVerticalScrollIndicator={false}
       />
       {fab}
+
+      {/* [NEW] "New Message" picker — search for a user, tap to start a DM.
+          Reuses searchUsers/startDirectChat (already proven in ProfileScreen.js)
+          rather than inventing new plumbing. */}
+      <Modal visible={newMessageOpen} animationType="slide" transparent onRequestClose={closeNewMessage}>
+        <View style={localStyles.newMsgOverlay}>
+          <View style={[localStyles.newMsgSheet, { backgroundColor: isDark ? '#121212' : '#fff' }]}>
+            <View style={localStyles.newMsgHeader}>
+              <Text style={[localStyles.newMsgTitle, { color: isDark ? '#fff' : '#111' }]}>New Message</Text>
+              <TouchableOpacity onPress={closeNewMessage} style={localStyles.newMsgCloseBtn} accessibilityLabel="Close">
+                <Ionicons name="close" size={22} color={isDark ? '#ccc' : '#666'} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={[localStyles.newMsgSearchBox, { backgroundColor: isDark ? '#1C1C1E' : '#F1F1F1' }]}>
+              <Ionicons name="search" size={18} color={isDark ? '#888' : '#999'} />
+              <TextInput
+                style={[localStyles.newMsgSearchInput, { color: isDark ? '#fff' : '#111' }]}
+                placeholder="Search people..."
+                placeholderTextColor={isDark ? '#777' : '#999'}
+                value={newMsgQuery}
+                onChangeText={setNewMsgQuery}
+                autoFocus
+                returnKeyType="search"
+              />
+            </View>
+
+            {isSearchingUsers ? (
+              <ActivityIndicator style={{ marginTop: 30 }} color={Data.brand.blue} />
+            ) : (
+              <FlatList
+                data={searchResults}
+                keyExtractor={(item) => String(item.id || item._id)}
+                keyboardShouldPersistTaps="handled"
+                ListEmptyComponent={() => (
+                  <Text style={[localStyles.newMsgEmpty, { color: isDark ? '#666' : '#999' }]}>
+                    {newMsgQuery.trim().length < 2 ? 'Type at least 2 characters to search.' : 'No people found.'}
+                  </Text>
+                )}
+                renderItem={({ item }) => (
+                  <TouchableOpacity style={localStyles.newMsgResultRow} onPress={() => handleSelectNewMessageUser(item)}>
+                    <Image
+                      source={{ uri: item.avatarUrl || item.avatar || 'https://via.placeholder.com/150' }}
+                      style={localStyles.newMsgResultAvatar}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[localStyles.newMsgResultName, { color: isDark ? '#fff' : '#111' }]} numberOfLines={1}>
+                        {item.name || item.username || 'User'}
+                      </Text>
+                      {!!item.username && (
+                        <Text style={[localStyles.newMsgResultHandle, { color: isDark ? '#888' : '#999' }]} numberOfLines={1}>
+                          @{item.username}
+                        </Text>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                )}
+                contentContainerStyle={{ paddingBottom: 30 }}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const localStyles = StyleSheet.create({
+  newMsgOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
+  newMsgSheet: { height: '75%', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 16, paddingHorizontal: 16 },
+  newMsgHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  newMsgTitle: { fontSize: 18, fontWeight: '800' },
+  newMsgCloseBtn: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
+  newMsgSearchBox: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 12, height: 42, marginBottom: 14, gap: 8 },
+  newMsgSearchInput: { flex: 1, fontSize: 15, height: '100%' },
+  newMsgEmpty: { textAlign: 'center', marginTop: 30, fontSize: 14 },
+  newMsgResultRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 12 },
+  newMsgResultAvatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#ccc' },
+  newMsgResultName: { fontSize: 15, fontWeight: '700' },
+  newMsgResultHandle: { fontSize: 13, marginTop: 2 },
   container: { flex: 1 },
   listContent: { paddingBottom: 100 },
   

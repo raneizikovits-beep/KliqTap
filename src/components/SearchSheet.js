@@ -148,7 +148,7 @@ const SearchSheet = ({ onClose, setThirdSheet, setProfilePeek, openChat, isDark 
 
     const renderItem = useCallback(({ item }) => {
         if (item.type === 'header') {
-            return <SettingsListHeader key={item.id} title={item.title} />;
+            return <SettingsListHeader key={item.id} title={item.title} isDark={isDark} />;
         }
         return (
             <SettingsListItem
@@ -158,9 +158,10 @@ const SearchSheet = ({ onClose, setThirdSheet, setProfilePeek, openChat, isDark 
                 body={item.body}
                 next={true}
                 onPress={() => handleResultPress(item)}
+                isDark={isDark}
             />
         );
-    }, [handleResultPress]);
+    }, [handleResultPress, isDark]);
 
     const keyExtractor = useCallback((item) => item.id, []);
 

@@ -36,14 +36,22 @@ if (typeof __DEV__ === 'undefined') {
     );
 }
 
-import analyticsLib from '@react-native-firebase/analytics';
+import { getAnalytics, logEvent as fbLogEvent, logScreenView as fbLogScreenView, setUserId as fbSetUserId, setUserProperties as fbSetUserProperties } from '@react-native-firebase/analytics';
 import { Platform } from 'react-native';
 
 // [FIX]: הגנה לסביבת Web - מונע קריסה של Firebase Native
 let analyticsInstance;
 
 if (Platform.OS !== 'web') {
-    analyticsInstance = analyticsLib();
+    // עבר ל-modular API (namespaced deprecated, יוסר ב-major הבא — ראו rnfirebase.io/migrating-to-v22).
+    // analyticsInstance נשאר באותה צורה (object עם logEvent/logScreenView/וכו') כדי שקריאות הקוד למטה לא ישתנו.
+    const firebaseAnalytics = getAnalytics();
+    analyticsInstance = {
+        logEvent: (eventName, params) => fbLogEvent(firebaseAnalytics, eventName, params),
+        logScreenView: (params) => fbLogScreenView(firebaseAnalytics, params),
+        setUserId: (userId) => fbSetUserId(firebaseAnalytics, userId),
+        setUserProperties: (properties) => fbSetUserProperties(firebaseAnalytics, properties),
+    };
 } else {
     // ב-Web אנחנו יוצרים אובייקט "דמה" (No-op) כדי לא לשבור את האפליקציה
     analyticsInstance = {

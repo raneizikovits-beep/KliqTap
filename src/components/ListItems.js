@@ -209,6 +209,54 @@ export const GroupMemberListItem = ({ member, onOpenAvatar, onMessage, isDark })
     );
 };
 
+// --- 4. Settings List Header ---
+// [FIX CRITICAL] Added — SearchSheet.js already imports and renders this
+// component (`<SettingsListHeader title={item.title} />` as a section divider
+// between "PEOPLE" and "GROUPS" results) but it never existed anywhere in the
+// codebase. Confirmed via project-wide search: no definition, no other file.
+// Every search with results was crashing with "Element type is invalid".
+export const SettingsListHeader = ({ title, isDark }) => (
+    <Text style={[localStyles.settingsHeader, { color: isDark ? '#888' : '#8E8E93' }]}>
+        {title}
+    </Text>
+);
+
+// --- 5. Settings List Item ---
+// [FIX CRITICAL] Added — same missing-component crash as SettingsListHeader
+// above. `icon` is passed in already-rendered (SearchSheet passes a <Text>
+// element, not an icon name), so this just places it in a container — it
+// does not resolve an Ionicons name like GroupMemberListItem's avatar does.
+export const SettingsListItem = ({ icon, title, body, next = false, onPress, isDark = false }) => {
+    const textColor = isDark ? '#fff' : '#1E293B';
+    const subTextColor = isDark ? '#aaa' : '#64748B';
+    const borderColor = isDark ? '#2C2C2E' : '#eee';
+
+    return (
+        <TouchableOpacity
+            style={[localStyles.settingsRow, { borderBottomColor: borderColor }]}
+            onPress={onPress}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={title}
+        >
+            <View style={localStyles.settingsIconWrap}>{icon}</View>
+            <View style={localStyles.settingsTextWrap}>
+                <Text style={[localStyles.settingsTitle, { color: textColor }]} numberOfLines={1}>
+                    {title}
+                </Text>
+                {body ? (
+                    <Text style={[localStyles.settingsBody, { color: subTextColor }]} numberOfLines={1}>
+                        {body}
+                    </Text>
+                ) : null}
+            </View>
+            {next && (
+                <Ionicons name="chevron-forward" size={18} color={isDark ? '#666' : '#C7C7CC'} />
+            )}
+        </TouchableOpacity>
+    );
+};
+
 const localStyles = StyleSheet.create({
     messageCard: {
         flexDirection: 'row',
@@ -327,5 +375,38 @@ const localStyles = StyleSheet.create({
     },
     memberAction: {
         padding: 8,
-    }
+    },
+    settingsHeader: {
+        fontSize: 12,
+        fontWeight: '700',
+        letterSpacing: 0.5,
+        textTransform: 'uppercase',
+        paddingHorizontal: 16,
+        paddingTop: 18,
+        paddingBottom: 6,
+    },
+    settingsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        paddingHorizontal: 16,
+        borderBottomWidth: 1,
+    },
+    settingsIconWrap: {
+        width: 32,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 12,
+    },
+    settingsTextWrap: {
+        flex: 1,
+    },
+    settingsTitle: {
+        fontSize: 15,
+        fontWeight: '600',
+    },
+    settingsBody: {
+        fontSize: 12,
+        marginTop: 2,
+    },
 });

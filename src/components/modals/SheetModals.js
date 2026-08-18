@@ -15,7 +15,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   View, Text, TouchableOpacity, Modal, TextInput, Alert, ScrollView, 
-  Switch, StyleSheet, SafeAreaView, ActivityIndicator, Dimensions, Image
+  Switch, StyleSheet, SafeAreaView, ActivityIndicator, Image
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient'; 
@@ -67,8 +67,6 @@ if (typeof __DEV__ === 'undefined') {
         { value: process.env.NODE_ENV !== 'production', configurable: true }
     );
 }
-
-const { width } = Dimensions.get('window');
 
 const TrendPlaceholderView = ({ title, subtitle, icon, color, isDark, onClose, openVoiceCall, openVideoCall, openVibeCheck }) => {
     return (
@@ -254,7 +252,7 @@ export const SecondSheet = ({
         if (finalSource === 'TrendOptions') return <TrendOptionsView trendName={sheet.trend || '#Trend'} onClose={onClose} openVibeCheck={openVibeCheck} openVoiceCall={openVoiceCall} />;
 
         if (sheet.source === 'CreatePulseOptions') return <PulseCreationOptionsView onClose={onClose} openVibeCheck={openVibeCheck} onStartImageUpload={onStartImageUpload} />;
-        if (sheet.source === 'PostComments') return <CommentsView postId={sheet.postId || sheet.body} />;
+        if (sheet.source === 'PostComments') return <CommentsView postId={sheet.postId || sheet.body} setProfilePeek={setProfilePeek} />;
 
         if (sheet.source === 'CreateTicket') {
             const handleCreateTicket = async () => {

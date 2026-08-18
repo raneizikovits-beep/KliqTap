@@ -27,14 +27,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  Animated, ScrollView, Dimensions,
+  Animated, ScrollView, Alert,
 } from 'react-native';
 import { Ionicons, FontAwesome5 } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import BaseSheet from './BaseSheet';
 import { useAppStore } from '../../store/useAppStore';
-
-const { width } = Dimensions.get('window');
 
 // ─── Feature definitions ──────────────────────────────────────────────────────
 const FEATURES = [
@@ -137,7 +135,14 @@ export default function PremiumUpgradeSheet({
 
   const handleUpgrade = () => {
     // TODO: wire expo-in-app-purchases / RevenueCat for Google & Apple Pay
-    alert(`Starting ${plan === 'annual' ? '7-day free trial' : 'monthly plan'} — payment gateway pending.`);
+    // [FIX] Was calling the browser-only global `alert(...)` — that doesn't
+    // exist in React Native's native JS runtime, so tapping this on iOS/
+    // Android would throw instead of showing anything. Alert.alert is the
+    // RN-native equivalent, already used elsewhere in the app.
+    Alert.alert(
+      'Coming soon',
+      `${plan === 'annual' ? '7-day free trial' : 'Monthly plan'} — payment gateway pending.`
+    );
   };
 
   return (
@@ -264,14 +269,14 @@ export default function PremiumUpgradeSheet({
           <View style={styles.phRow}>
             <TouchableOpacity
               style={[styles.phBtn, { backgroundColor: '#0052FE' }]}
-              onPress={() => alert('GCash integration pending')}
+              onPress={() => Alert.alert('Coming soon', 'GCash integration pending')}
               activeOpacity={0.8}
             >
               <Text style={styles.phBtnText}>💙  GCash</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.phBtn, { backgroundColor: '#007B40' }]}
-              onPress={() => alert('Maya integration pending')}
+              onPress={() => Alert.alert('Coming soon', 'Maya integration pending')}
               activeOpacity={0.8}
             >
               <Text style={styles.phBtnText}>💚  Maya</Text>

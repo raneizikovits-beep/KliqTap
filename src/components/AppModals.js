@@ -1,28 +1,5 @@
 // client/src/components/AppModals.js
-// ⭐️ V11.5 — 3 Engineering Audit Fixes ⭐️
-//
-// [V11.5 CHANGES — Engineering Audit Fixes]:
-//   [FIX CRITICAL] GroupSettingsModal.onSave was a literal console.log stub — group
-//                  setting changes were never persisted and the user got zero feedback.
-//                  Now surfaces a dev warning + user-facing Toast instead of silently
-//                  discarding the save. Real backend wiring still needed (see TODO).
-//   [ARCH FIX v11.6]  handleSettingsNav simplified to its one live branch
-//                  (openVibeCheck). The 'Support', 'fifth', and 'SettingsGeneric'
-//                  fallback branches — including the spread-order fix noted
-//                  below in a previous pass — were confirmed 100% unreachable
-//                  (SettingsScreen.js V6.0 never calls onNavigate for them)
-//                  and removed at the root, along with getSettingsItems()
-//                  in sheetConfig.js and its unreachable consumer in
-//                  SheetModals.js's SecondSheet.
-//   [FIX MEDIUM]   renderSecondSheetContent's useMemo was missing `setGroupModalTab` from
-//                  its dependency array despite using it inside (passed to RadarModal) —
-//                  classic exhaustive-deps violation, risked a stale closure.
-//
-// [V11.4]:
-//   [UPDATED] Passed `sheet={thirdSheet}` and `sheet={secondSheet}` to SupportScreen 
-//             so MentalSpace knows which focus tool to open (Breathe/Sounds/Affirmation).
 
-// [FIX] __DEV__ polyfill — Metro injects t
 if (typeof __DEV__ === 'undefined') {
     Object.defineProperty(
         typeof globalThis !== 'undefined' ? globalThis : global,
@@ -32,7 +9,7 @@ if (typeof __DEV__ === 'undefined') {
 }
 
 import React, { memo, useCallback, useMemo, useRef, useEffect, useState } from "react";
-import { Modal, View, TouchableOpacity, Image, StyleSheet, SafeAreaView, Dimensions } from "react-native";
+import { Modal, View, TouchableOpacity, Image, StyleSheet, SafeAreaView } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message'; 
 import { styles as globalStyles } from '../constants/styles';
@@ -52,7 +29,9 @@ import { GroupSettingsModal } from './modals/GroupSettingsModal';
 import { LeaderboardModal } from './modals/LeaderboardModal';
 import { RadarModal } from './modals/RadarModal';
 import LocationPicker from './modals/LocationPicker';
-import KliqSparksModal from './modals/KliqSparksModal'; // ⚡️ Kliq Sparks Modal Import ⚡️
+import KliqSparksModal from './modals/KliqSparksModal'; 
+
+import CreateEventSheet from './modals/CreateEventSheet';
 
 // --- Screen Imports ---
 import SearchScreen from '../screens/SearchScreen';
@@ -62,12 +41,8 @@ import SupportSheet from './SupportSheet';
 import VibeCheckCamera from '../screens/VibeCheckCamera';
 import LiveRoom from '../screens/LiveRoomScreen';
 import ProfileScreen from '../screens/ProfileScreen';
-
-// ⭐️ NEW SCREENS ADDED HERE ⭐️
-import CreateTicketScreen from '../screens/CreateTicketScreen';
+import CreateTicketModal from './modals/CreateTicketModal'; // [FIX] Switched from CreateTicketScreen — same onClose contract, but adds category triage (auto-prefixes subject with [BUG]/[SAFETY]/etc.) so support requests can be sorted at a glance. CreateTicketScreen.js is now unused; safe to remove once confirmed.
 import JournalScreen from '../screens/JournalScreen';
-
-const { height } = Dimensions.get('window');
 
 const AppModals = memo(function AppModals({
   aiOpen, setAiOpen, aiThread, isAiLoading, aiInput, setAiInput, handleAiSubmit,
@@ -88,13 +63,12 @@ const AppModals = memo(function AppModals({
   incomingCall,
   onAcceptIncomingCall,
   onDeclineIncomingCall,
-  matchModalOpen,       // ⚡️ Kliq Sparks Prop ⚡️
-  setMatchModalOpen,    // ⚡️ Kliq Sparks Prop ⚡️
+  matchModalOpen,       
+  setMatchModalOpen,    
 }) {
 
   const callTimeoutRef = useRef(null);
 
-  // Cleanup timer on unmount (prevents memory leak when call modals close during transition)
   useEffect(() => {
       return () => {
           if (callTimeoutRef.current) {
@@ -104,10 +78,8 @@ const AppModals = memo(function AppModals({
       };
   }, []);
 
-  // Local state for the special Barangay creation modal
   const [barangayCreateOpen, setBarangayCreateOpen] = useState(false);
 
-  // Helper to schedule a deferred modal open, replacing any pending timer
   const scheduleModalOpen = useCallback((setterFn, delay = 350) => {
       if (callTimeoutRef.current) clearTimeout(callTimeoutRef.current);
       callTimeoutRef.current = setTimeout(() => {
@@ -116,13 +88,11 @@ const AppModals = memo(function AppModals({
       }, delay);
   }, []);
 
-  // ⭐️ Safe Call Switcher: voice ↔ video with no race
   const handleSwitchToVideo = useCallback(() => {
       setVoiceModalOpen(false);
       scheduleModalOpen(setVideoModalOpen);
   }, [setVoiceModalOpen, setVideoModalOpen, scheduleModalOpen]);
 
-  // Comments modal visibility derived state
   const { isCommentsModalVisible, commentsPostId, commentsPost } = useMemo(() => {
       const isVisible = secondSheet?.source === 'PostComments' || thirdSheet?.source === 'Comments';
       const post = secondSheet?.post || thirdSheet?.post;
@@ -130,13 +100,11 @@ const AppModals = memo(function AppModals({
       return { isCommentsModalVisible: isVisible, commentsPostId: id, commentsPost: post };
   }, [secondSheet, thirdSheet]);
 
-  // Sheet close/transition helpers
   const handleCloseSecondSheet = useCallback(() => setSecondSheet(null), [setSecondSheet]);
   const handleThirdSheetTransition = useCallback((data) => { setThirdSheet(data); setSecondSheet(null); }, [setThirdSheet, setSecondSheet]);
   const handleFourthSheetTransition = useCallback((data) => { setFourthSheet(data); setSecondSheet(null); }, [setFourthSheet, setSecondSheet]);
   const handleFifthSheetTransition = useCallback((data) => { setFifthSheet(data); setSecondSheet(null); }, [setFifthSheet, setSecondSheet]);
 
-  // Intercept source='CreateGroup' — open the right modal and clear the sheet.
   useEffect(() => {
     if (secondSheet?.source === 'CreateGroup') {
       if (secondSheet.defaultCategory === 'BARANGAY') {
@@ -151,7 +119,6 @@ const AppModals = memo(function AppModals({
     }
   }, [secondSheet?.source]);
 
-  // ⭐️ Voice/Video call open helpers — no race condition
   const handleOpenVoiceCall = useCallback((roomId) => {
       setSecondSheet(null);
       setCurrentCallId(roomId);
@@ -169,7 +136,6 @@ const AppModals = memo(function AppModals({
       setSecondSheet(null);
   }, [setIsVibeCheckOpen, setSecondSheet]);
 
-  // AppRoot owns the call lifecycle (acceptCall/declineCall from store) — we just sync UI props.
   const handleAcceptIncomingCall = useCallback((callData) => {
       if (onAcceptIncomingCall) {
           onAcceptIncomingCall(callData);
@@ -182,7 +148,6 @@ const AppModals = memo(function AppModals({
       }
   }, [onDeclineIncomingCall]);
 
-  // ⭐️ Smart second-sheet content rendering
   const renderSecondSheetContent = useMemo(() => {
       if (!secondSheet || secondSheet.source === 'PostComments') return null;
 
@@ -317,7 +282,6 @@ const AppModals = memo(function AppModals({
         onLocationChange={setGroupLocation}
       />
 
-      {/* 🇵🇭 Special Barangay founding experience */}
       <BarangayCreateModal
         visible={barangayCreateOpen}
         onClose={() => setBarangayCreateOpen(false)}
@@ -325,17 +289,16 @@ const AppModals = memo(function AppModals({
 
       {renderSecondSheetContent}
 
-      {/* ⭐️ EXCLUDED ALL OUR CUSTOM SCREENS FROM THE DEFAULT THIRDSHEET RENDERER */}
       {thirdSheet && 
        thirdSheet.source !== 'Comments' && 
        thirdSheet.source !== 'Support' && 
        thirdSheet.source !== 'MentalSpace' && 
        thirdSheet.source !== 'CreateTicket' && 
+       thirdSheet.source !== 'CreateEvent' && 
        thirdSheet.source !== 'Journal' && (
           <ThirdSheet sheet={thirdSheet} onClose={() => setThirdSheet(null)} />
       )}
 
-      {/* ⭐️ CUSTOM ROUTING FOR SUPPORT HUB & MENTAL SPACE */}
       {thirdSheet && thirdSheet.source === 'Support' && (
           <Modal visible={true} animationType="slide" transparent={true} onRequestClose={() => setThirdSheet(null)}>
               <View style={localStyles.cleanModalWrapper}>
@@ -352,11 +315,10 @@ const AppModals = memo(function AppModals({
           </Modal>
       )}
 
-      {/* ⭐️ NEW ROUTES: CREATE TICKET & JOURNAL ⭐️ */}
       {thirdSheet && thirdSheet.source === 'CreateTicket' && (
           <Modal visible={true} animationType="slide" transparent={true} onRequestClose={() => setThirdSheet(null)}>
               <View style={localStyles.cleanModalWrapper}>
-                  <CreateTicketScreen onClose={() => setThirdSheet(null)} />
+                  <CreateTicketModal onClose={() => setThirdSheet(null)} />
               </View>
           </Modal>
       )}
@@ -365,6 +327,14 @@ const AppModals = memo(function AppModals({
           <Modal visible={true} animationType="slide" transparent={true} onRequestClose={() => setThirdSheet(null)}>
               <View style={localStyles.cleanModalWrapper}>
                   <JournalScreen onClose={() => setThirdSheet(null)} />
+              </View>
+          </Modal>
+      )}
+
+      {thirdSheet && thirdSheet.source === 'CreateEvent' && (
+          <Modal visible={true} animationType="fade" transparent={true} onRequestClose={() => setThirdSheet(null)}>
+              <View style={localStyles.cleanModalWrapper}>
+                  <CreateEventSheet group={thirdSheet.group} onClose={() => setThirdSheet(null)} />
               </View>
           </Modal>
       )}
@@ -448,7 +418,6 @@ const AppModals = memo(function AppModals({
            </View>
       </Modal>
 
-      {/* ⚡️ KLIQ SPARKS MODAL RENDER ⚡️ */}
       <KliqSparksModal 
           isVisible={matchModalOpen} 
           onClose={() => setMatchModalOpen && setMatchModalOpen(false)} 
@@ -462,8 +431,9 @@ export default AppModals;
 const localStyles = StyleSheet.create({
   cleanModalWrapper: {
     flex: 1,
-    backgroundColor: '#000',
+    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
+    alignItems: 'stretch', // מחזיר הכל למצב נמתח כמו במובייל
   },
   topCloseButton: {
     position: 'absolute',

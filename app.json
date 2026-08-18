@@ -2,12 +2,12 @@
   "expo": {
     "name": "KliqTap",
     "slug": "kliqtap-new-app",
-    "version": "1.6.4",
+    "version": "2.7.4",
     "orientation": "portrait",
     "icon": "./src/assets/icon.png",
     "userInterfaceStyle": "light",
     "scheme": "kliqtap",
-    "newArchEnabled": false,
+    "newArchEnabled": true,
     "splash": {
       "image": "./src/assets/blank-splash.png",
       "resizeMode": "contain",
@@ -20,6 +20,9 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.kliq.tap",
       "buildNumber": "28",
+      "config": {
+        "googleMapsApiKey": "AIzaSyDwJa9p0UNZ-DlDIN4SAQQZJDZvyK7wlRY"
+      },
       "infoPlist": {
         "NSCameraUsageDescription": "KliqTap needs camera access to let you share photos, videos, and stories.",
         "NSMicrophoneUsageDescription": "KliqTap needs microphone access for voice rooms, video calls, and voice notes.",
@@ -81,9 +84,9 @@
           "android": {
             "minSdkVersion": 24,
             "kotlinVersion": "1.9.25",
-            "compileSdkVersion": 35,
-            "targetSdkVersion": 35,
-            "buildToolsVersion": "35.0.0",
+            "compileSdkVersion": 36,
+            "targetSdkVersion": 36,
+            "buildToolsVersion": "36.0.0",
             "usesCleartextTraffic": false
           }
         }
@@ -114,7 +117,14 @@
       "@react-native-firebase/app",
       "@react-native-firebase/analytics",
       "expo-audio",
-      "expo-video"
+      "expo-video",
+      [
+        "react-native-google-mobile-ads",
+        {
+          "androidAppId": "ca-app-pub-2810133228265423~3341708119",
+          "iosAppId": "ca-app-pub-2810133228265423~3341708119"
+        }
+      ]
     ],
     "owner": "kliqtap",
     "extra": {

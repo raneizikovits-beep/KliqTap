@@ -8,33 +8,12 @@
 //   • שדה 'text' מורם תמיד גם אם ריק → backend מצפה לקבל field
 //   • שגיאות מטופלות ב-throw קונסיסטנטי במקום silent failure
 
-import { Platform } from 'react-native';
 import { fetchAPI } from './api';
-import { describeFileFromUri } from './mimeUtils';
-
-// ─────────────────────────────────────────────────────────────
-// Internal helper — same logic as social.service.js
-// (שיקול: לחלץ ל-mimeUtils.js בעתיד כדי שכל ה-services יחלקו)
-// ─────────────────────────────────────────────────────────────
-async function appendMediaToFormData(formData, fieldName, uri, fallback = 'upload.jpg') {
-    const { filename, type } = describeFileFromUri(uri, fallback);
-
-    if (Platform.OS === 'web') {
-        // Chrome cannot handle { uri } objects — needs real Blob
-        const response = await fetch(uri);
-        if (!response.ok) {
-            throw new Error(`Failed to read local media (status ${response.status})`);
-        }
-        const blob = await response.blob();
-        // Use the blob's reported MIME type when available; fall back to inferred
-        const finalType = blob.type || type || 'application/octet-stream';
-        const ext = finalType.includes('/') ? finalType.split('/')[1].split(';')[0] : 'bin';
-        formData.append(fieldName, blob, filename || `upload.${ext}`);
-    } else {
-        // React Native's polyfill handles { uri, name, type } natively
-        formData.append(fieldName, { uri, name: filename, type });
-    }
-}
+// ⭐️ [FIX] זה היה מיובא בתיאור בהערה למעלה ("appendMediaToFormData מיובא
+// מ-social.service כדי למנוע drift") אבל בפועל הפונקציה הזו הייתה מוגדרת
+// כאן מקומית כעותק זהה (byte-for-byte) — בדיוק ה-drift שההערה טענה שהיא
+// מונעת. עכשיו זה באמת מיובא ממקור אחד.
+import { appendMediaToFormData } from './social.service';
 
 /**
  * Fetches the active pulses (stories) feed.

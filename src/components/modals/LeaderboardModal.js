@@ -1,6 +1,7 @@
 // client/src/components/modals/LeaderboardModal.js
 // ⭐️ FULL DARK MODE COMPATIBLE - ALL ORIGINAL FUNCTIONS PRESERVED 100% ⭐️
 // ⭐️ FIXED: Added Fallback Images for Avatars ⭐️
+// ⭐️ ADDED: Tap Avatar or Username to Open Full User Profile Sheet ⭐️
 //
 // [V1.1 — Engineering Audit Fixes]:
 // [BUG]   `Dimensions.get('window')` was captured ONCE at module load — same
@@ -13,6 +14,8 @@
 //         ids as different types (number vs string) — a realistic risk across
 //         two different backend responses — the "YOU" highlight would never
 //         appear for the current user even when they are in the list.
+// [FEATURE] Avatar and name sections now trigger setSecondSheet({ source: 'Profile', userId })
+//           matching the exact pattern across ExploreScreen, CommentsSheet and GroupDetails.
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { 
@@ -23,6 +26,7 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAppStore } from '../../store/useAppStore';
 import { brand, imageFor } from '../../constants/data'; // ⭐️ הבאנו את imageFor
 import { trackEvent } from '../../utils/analytics'; // 👈 הייבוא החדש שלנו
+import { BottomAdBanner } from '../../components/BottomAdBanner';
 
 // Stable empty array so the memoized `sortedData` keeps referential equality
 // when the store has no leaderboard yet (avoids a needless recompute each render).
@@ -107,6 +111,17 @@ export const LeaderboardModal = ({ setSecondSheet }) => {
     if (setSecondSheet) setSecondSheet(null);
   }, [setSecondSheet]);
 
+  // ⭐️ פתיחת הפרופיל של המשתמש בעת לחיצה על האווטאר או השם בדיוק כמו ב-Explore וב-Comments ⭐️
+  const handleUserPress = useCallback((targetUser) => {
+    if (setSecondSheet && targetUser?.id) {
+      setSecondSheet({ 
+        source: 'Profile', 
+        userId: targetUser.id, 
+        username: targetUser.username 
+      });
+    }
+  }, [setSecondSheet]);
+
   const sortedData = useMemo(() => {
     return [...leaderboard].sort((a, b) => {
         if (activeTab === 'points') return (b.points || 0) - (a.points || 0);
@@ -139,16 +154,26 @@ export const LeaderboardModal = ({ setSecondSheet }) => {
             )}
         </View>
 
-        <View style={localStyles.avatarSection}>
+        {/* ⭐️ לחיצה על האווטאר פותחת את הפרופיל של המשתמש ⭐️ */}
+        <TouchableOpacity 
+          style={localStyles.avatarSection}
+          onPress={() => handleUserPress(item)}
+          activeOpacity={0.7}
+        >
             <Image 
                 source={{ uri: avatarUri }} // ⭐️ התמונה המעודכנת
                 style={[localStyles.avatar, { backgroundColor: isDark ? '#333' : '#F1F5F9' }, index < 3 && { borderWidth: 2, borderColor: theme.color }]} 
                 fadeDuration={200}
             />
             {isMe && <View style={[localStyles.onlineIndicator, { borderColor: isDark ? '#1C1C1E' : '#fff' }]} />}
-        </View>
+        </TouchableOpacity>
         
-        <View style={localStyles.nameSection}>
+        {/* ⭐️ לחיצה על השם פותחת את הפרופיל של המשתמש ⭐️ */}
+        <TouchableOpacity 
+          style={localStyles.nameSection}
+          onPress={() => handleUserPress(item)}
+          activeOpacity={0.7}
+        >
             <View style={localStyles.nameRow}>
                 <Text style={[localStyles.display_name, { color: isDark ? '#fff' : '#1E293B', maxWidth: width * 0.3 }]} numberOfLines={1}>
                     {item.display_name || item.name || item.username} 
@@ -156,7 +181,7 @@ export const LeaderboardModal = ({ setSecondSheet }) => {
                 {isMe && <View style={localStyles.meBadge}><Text style={localStyles.meBadgeText}>YOU</Text></View>}
             </View>
             <Text style={[localStyles.username_handle, { color: isDark ? '#aaa' : '#94A3B8' }]}>@{item.username}</Text>
-        </View>
+        </TouchableOpacity>
 
         <View style={[localStyles.scoreBox, { backgroundColor: theme.bg }]}>
             <Text style={[localStyles.scoreValue, { color: index < 3 ? theme.color : (isDark ? '#fff' : '#1E293B') }]}>
@@ -168,7 +193,7 @@ export const LeaderboardModal = ({ setSecondSheet }) => {
         </View>
       </View>
     );
-  }, [activeTab, user?.id, isDark]); 
+  }, [activeTab, user?.id, isDark, width, handleUserPress]); 
 
   const loading = isLeaderboardLoading || isRefreshing;
 

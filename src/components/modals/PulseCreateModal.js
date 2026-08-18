@@ -6,7 +6,7 @@ import {
     Modal, View, Text, TouchableOpacity, 
     TextInput, Image, ActivityIndicator, 
     KeyboardAvoidingView, Platform, SafeAreaView, StyleSheet, Alert, ScrollView,
-    Animated, PanResponder, Keyboard, Dimensions
+    Animated, PanResponder, Keyboard, useWindowDimensions
 } from 'react-native';
 import ViewShot from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,8 +18,6 @@ import * as PulseService from '../../store/pulse.service';
 import { useAppStore } from '../../store/useAppStore'; 
 import { trackEvent } from '../../utils/analytics';
 
-
-const { width, height } = Dimensions.get('window');
 
 const COLORS = [
     '#ffffff', '#000000', '#FFD700', '#FF4500', '#00FFFF', 
@@ -76,7 +74,13 @@ const PulseVideoPreview = memo(({ uri, style }) => {
 });
 
 export function PulseCreateModal({ visible, onClose, imageUri, isPosting, user }) {
-  
+  // [FIX] Was `const { width, height } = Dimensions.get('window')` captured
+  // once at module load — same rotation/resize bug already fixed in
+  // PostCreateModal.js and 6 other sibling files. useWindowDimensions()
+  // re-renders this component on rotation/resize instead of freezing the
+  // canvas size at whatever orientation the app happened to launch in.
+  const { width, height } = useWindowDimensions();
+
   const [text, setText] = useState('');
   const [localImageUri, setLocalImageUri] = useState(null);
   const [isVideo, setIsVideo] = useState(false);
@@ -345,7 +349,7 @@ export function PulseCreateModal({ visible, onClose, imageUri, isPosting, user }
                   <ViewShot 
                       ref={viewShotRef} 
                       options={{ format: "png", quality: 1.0 }} 
-                      style={[styles.viewShotContainer, !localImageUri && { backgroundColor: TEXT_ONLY_BACKGROUNDS[canvasBgIndex] }]}
+                      style={[styles.viewShotContainer, { width, height: height * 0.65 }, !localImageUri && { backgroundColor: TEXT_ONLY_BACKGROUNDS[canvasBgIndex] }]}
                   >
                       {localImageUri ? (
                           isVideo ? (
@@ -367,6 +371,7 @@ export function PulseCreateModal({ visible, onClose, imageUri, isPosting, user }
                               {...(isEditingText ? { onStartShouldSetResponder: () => true } : panResponder.panHandlers)} 
                               style={[
                                   styles.draggable, 
+                                  { top: height / 3 },
                                   { transform: pan.getTranslateTransform() },
                                   Platform.OS === 'web' && { touchAction: 'none' },
                                   isEditingText && { zIndex: 100, top: '40%' }
@@ -587,7 +592,7 @@ const styles = StyleSheet.create({
     typeBtnText: { color: '#888', fontWeight: 'bold', fontSize: 12, marginLeft: 6 },
     typeBtnTextActive: { color: '#fff' },
     canvasArea: { flex: 1, justifyContent: 'center', alignItems: 'center', width: '100%' },
-    viewShotContainer: { width: width, height: height * 0.65, overflow: 'hidden', position: 'relative' },
+    viewShotContainer: { overflow: 'hidden', position: 'relative' },
     fullMedia: { width: '100%', height: '100%' },
     videoPlaceholder: { flex: 1, backgroundColor: '#111', justifyContent: 'center', alignItems: 'center' },
     videoInfo: { color: '#fff', marginTop: 15, fontWeight: '600' },
@@ -596,7 +601,7 @@ const styles = StyleSheet.create({
     emptyText: { color: '#555', fontSize: 18, fontWeight: 'bold' },
     editingOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', zIndex: 100 },
     overlayInput: { textAlign: 'center', fontWeight: '900', paddingHorizontal: 15, paddingVertical: 5, borderRadius: 10, alignSelf: 'center', textShadowColor: 'rgba(0,0,0,0.5)', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 3 },
-    draggable: { position: 'absolute', top: height / 3, alignSelf: 'center', zIndex: 100, elevation: 100, padding: 20 }, 
+    draggable: { position: 'absolute', alignSelf: 'center', zIndex: 100, elevation: 100, padding: 20 }, 
     tagWrapper: { position: 'absolute', bottom: 10, left: 0, right: 0, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, zIndex: 5 },
     tagPill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, elevation: 3 },
     tagText: { color: '#fff', fontWeight: 'bold', fontSize: 13 },

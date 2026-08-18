@@ -24,13 +24,7 @@ const BaseSheet = ({
     sheetHeight = '85%', 
     showBackButton = false, 
     onBackPress,
-    isDark = false, // [FIX] previously accepted but never used — every caller
-                     // that passed isDark (PremiumUpgradeSheet, and now
-                     // GiftPointsSheet/RewardShopSheet/PointsHistorySheet)
-                     // was silently ignored; the sheet always rendered with
-                     // the fixed brand.bg/brand.ink regardless. Default
-                     // stays false so any existing caller that never passed
-                     // this prop keeps its exact previous look.
+    isDark = false, 
 }) => {
     if (!visible) return null;
 

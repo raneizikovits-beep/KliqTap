@@ -10,6 +10,11 @@
 //                  is not mounted. navigate() warned; goBack() was silently failing.
 //   • [NEW]        getCurrentRoute() added — standard utility needed for analytics,
 //                  conditional back-navigation, and deep-link guards.
+//   • [FIX HIGH]   __DEV__ referenced directly with no cross-platform guard — on
+//                  Webpack/web builds that don't inject __DEV__, and since
+//                  NavigationContainer is never mounted here, every navigate()/
+//                  goBack() call hit this exact line, so it wasn't a rare edge
+//                  case — it was the guaranteed path. Same guard as MainNavigator.js.
 //
 // IMPORTANT NOTE FOR FUTURE DEVELOPERS:
 // This file is part of React Navigation's API. For it to work, the app must
@@ -28,6 +33,22 @@
 //   <NavigationContainer ref={navigationRef}> ... </NavigationContainer>
 
 import { createNavigationContainerRef } from '@react-navigation/native';
+
+// ─────────────────────────────────────────────────────────────
+// Cross-platform __DEV__ guard
+// Metro injects __DEV__; Webpack/web builds may not. Since
+// NavigationContainer is never mounted in this app yet (see note above),
+// the __DEV__ branches below are the ones ALWAYS taken on every
+// navigate()/goBack() call — without this guard, the first call on a web
+// build throws a ReferenceError instead of logging the intended warning.
+// Same fix already applied in MainNavigator.js.
+if (typeof __DEV__ === 'undefined') {
+    Object.defineProperty(
+        typeof globalThis !== 'undefined' ? globalThis : global,
+        '__DEV__',
+        { value: process.env.NODE_ENV !== 'production', configurable: true }
+    );
+}
 
 export const navigationRef = createNavigationContainerRef();
 

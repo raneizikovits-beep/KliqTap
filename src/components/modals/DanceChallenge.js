@@ -1,43 +1,22 @@
-// DanceChallenge.js — Production v5.0
-// ✅ v5.0: Duration picker (3/4/5 min), Save to Camera Roll, quality: 720p, modern design
-// 🆕 Audio FX (Echo / Reverb / Hall / Harmony / Pitch) baked on the take
-// 🆕 Co-Dancer: invite a friend to a real-time WebRTC dance duet
-// 🆕 Publish to Feed (→ Profile) or Pulse, with a caption
-// 🆕 Web (Chrome) support: YouTube playlist iframe fallback
-// 🐛 mode="video" recording, stable source, square bottom corners,
-//    translucent record button, full-bleed camera
-//
-// PROPS (all optional except onClose):
-//   sheet        → { trend }
-//   onClose      → close the sheet
-//   supabase     → your Supabase client (required for live Co-Singer)
-//   currentUser  → { id, name } (optional)
+// DanceChallenge.js — Production v5.3 (Hermes Text-Node Strict Fix)
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, SafeAreaView, ScrollView, TextInput,
-  Animated, ActivityIndicator, Dimensions, Easing, Platform, Alert,
+  Animated, ActivityIndicator, useWindowDimensions, Easing, Platform, Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
 import { WebView } from 'react-native-webview';
-import { VideoView, useVideoPlayer } from 'expo-video'; // 👈 שודרג ל-expo-video
+import { VideoView, useVideoPlayer } from 'expo-video';
 
 import { useAudioFX } from './useAudioFX';
 import { useCoSinger } from './useCoSinger';
-import * as MediaLibrary from 'expo-media-library'; // ✅ save to camera roll
+import * as MediaLibrary from 'expo-media-library';
 import * as api from '../../store/api';
 import { trackEvent } from '../../utils/analytics';
 
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
-
-// ─── Constants ────────────────────────────────────────────────────────────────
-// 🔧 v4.0 — stable source object (module-level) so FX/layout re-renders never reload it
 const DANCE_SOURCE = { uri: 'https://m.youtube.com/results?search_query=trending+tiktok+dance+tutorial' };
-// 🔧 v4.0 — react-native-webview can't render on web; use a YouTube embed iframe there
-// 🔧 v4.0.8 — YouTube killed listType=search embeds (404/410 since Nov 2020),
-// which is why Chrome showed "WebView does not support this platform" / blank.
-// A PLAYLIST embed still works. Swap the ID for any playlist you like.
 const DANCE_PLAYLIST_ID = 'PLirAqAtl_h2r5g8xGajEwdXd3x1sZh8hC';
 const DANCE_WEB_SRC = `https://www.youtube.com/embed/videoseries?list=${DANCE_PLAYLIST_ID}&autoplay=1&rel=0`;
 
@@ -47,13 +26,10 @@ const formatTime = (secs) => {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 };
 
-const PANEL_H = SCREEN_HEIGHT * 0.87 - 160;
-
-const LAYOUT_MODES = [
-  // 🔧 v4.0.9 — camera (YOU) is now the dominant half, like a real duet app.
-  { key: 'split',   sourceH: Math.floor(PANEL_H * 0.40), label: '40/60',    icon: 'git-compare-outline' },
-  { key: 'compact', sourceH: Math.floor(PANEL_H * 0.24), label: 'Focus Me', icon: 'person-outline'      },
-  { key: 'study',   sourceH: Math.floor(PANEL_H * 0.62), label: 'Study',    icon: 'eye-outline'         },
+const buildLayoutModes = (panelH) => [
+  { key: 'split',   sourceH: Math.floor(panelH * 0.40), label: '40/60',    icon: 'git-compare-outline' },
+  { key: 'compact', sourceH: Math.floor(panelH * 0.24), label: 'Focus Me', icon: 'person-outline'      },
+  { key: 'study',   sourceH: Math.floor(panelH * 0.62), label: 'Study',    icon: 'eye-outline'         },
 ];
 
 const INTENSITY_STOPS = [
@@ -62,7 +38,6 @@ const INTENSITY_STOPS = [
   { label: 'MAX', value: 0.9  },
 ];
 
-// ✅ v5.0: duration picker — let the user choose before dancing
 const DURATION_OPTIONS = [
   { label: '3 MIN', secs: 180 },
   { label: '4 MIN', secs: 240 },
@@ -83,8 +58,6 @@ const getRating = (peak) => {
   return               { text: 'KEEP DANCING! 💪', color: '#FF006E' };
 };
 
-// 🆕 v4.0 — memoized YouTube stage; renders ONCE so FX/layout taps never reload it.
-// Accepts a height so the layout modes (50/50, Focus, Study) still work.
 const DanceStage = React.memo(function DanceStage({ height }) {
   return (
     <View style={[styles.sourceSegment, { height }]}>
@@ -109,7 +82,6 @@ const DanceStage = React.memo(function DanceStage({ height }) {
   );
 });
 
-// 🆕 lazy RTCView wrappers so SOLO mode never touches react-native-webrtc native.
 const RemoteVideo = ({ stream, style }) => {
   const { RTCView } = require('react-native-webrtc');
   return <RTCView streamURL={stream.toURL()} style={style} objectFit="cover" />;
@@ -119,7 +91,6 @@ const LocalVideo = ({ stream, style }) => {
   return <RTCView streamURL={stream.toURL()} style={style} objectFit="cover" mirror />;
 };
 
-// 🆕 FX preset chips + intensity (shared visual language with KaraokeRoom)
 const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   <View style={styles.fxPanel}>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.fxRow}>
@@ -153,8 +124,6 @@ const FXPanel = ({ presets, selected, onSelect, intensity, onIntensity }) => (
   </View>
 );
 
-// ─── 🆕 PreviewVideo Helper Component ──────────────────────────────────────────
-// רכיב עזר שעוטף את השימוש ב-Hook החדש של expo-video כדי לשמור על קוד נקי ובטוח
 const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -175,10 +144,10 @@ const PreviewVideo = React.memo(function PreviewVideo({ uri }) {
 
   return <VideoView style={StyleSheet.absoluteFill} player={player} contentFit="cover" />;
 });
-// ─────────────────────────────────────────────────────────────────────────────
 
-// ─── Component ────────────────────────────────────────────────────────────────
 export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }) => {
+  const { height: SCREEN_HEIGHT } = useWindowDimensions();
+
   const [hasPermission, setHasPermission] = useState(null);
   const [hasAudio,      setHasAudio]      = useState(null);
   const [isRecording,   setIsRecording]   = useState(false);
@@ -189,7 +158,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   const [syncPeak,      setSyncPeak]      = useState(0);
   const [syncEvent,     setSyncEvent]     = useState(null);
 
-  // 🆕 v4.0 / v5.0 state
   const [selectedFX,  setSelectedFX]  = useState('dry');
   const [fxIntensity, setFxIntensity] = useState(0.6);
   const [mode,        setMode]        = useState('solo');
@@ -197,15 +165,22 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   const [caption,     setCaption]     = useState('');
   const [publishTo,   setPublishTo]   = useState('feed');
   const [posting,     setPosting]     = useState(false);
-  const [maxDuration, setMaxDuration] = useState(240); // ✅ 4 min default
+  const [maxDuration, setMaxDuration] = useState(240);
 
   const { FX_PRESETS, processRecording, processing } = useAudioFX();
   const co = useCoSinger(supabase);
 
-  const cameraRef   = useRef(null);
-  const timerRef    = useRef(null);
-  const syncPeakRef = useRef(0);
-  const rawDuetRef  = useRef(null); // raw recording before FX (so we can re-apply)
+  const cameraRef      = useRef(null);
+  const timerRef       = useRef(null);
+  const syncPeakRef    = useRef(0);
+  const rawDuetRef     = useRef(null);
+  const fxRequestIdRef = useRef(0);
+  // [FIX] expo-camera can throw if stopRecording() is called within the
+  // first ~1s of recordAsync(). stopRecording() used to just drop the call
+  // in that window, leaving the user stuck on the recording screen for up
+  // to `maxDuration`. This ref lets a too-early stop tap be honored as soon
+  // as the minimum duration is reached, instead of being silently ignored.
+  const stopRequestedRef = useRef(false);
 
   const pulseAnim   = useRef(new Animated.Value(1)).current;
   const scoreAnim   = useRef(new Animated.Value(1)).current;
@@ -214,12 +189,14 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   const layoutAnim  = useRef(new Animated.Value(1)).current;
   const syncBarAnim = useRef(new Animated.Value(0)).current;
 
+  const PANEL_H = SCREEN_HEIGHT * 0.87 - 160;
+  const LAYOUT_MODES = useMemo(() => buildLayoutModes(PANEL_H), [PANEL_H]);
+
   const trend     = sheet?.trend || '#DanceChallenge';
   const layout    = LAYOUT_MODES[layoutIdx];
   const duetLive  = mode === 'duet' && co.status === 'live';
   const duetSetup = mode === 'duet' && co.status !== 'live';
 
-  // ── Mount ──────────────────────────────────────────────────────────────────
   useEffect(() => {
     Animated.timing(headerAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
     (async () => {
@@ -230,7 +207,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     })();
   }, []);
 
-  // ── Recording engine ──────────────────────────────────────────────────────
   useEffect(() => {
     if (!isRecording) {
       pulseAnim.setValue(1);
@@ -238,7 +214,18 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
       return;
     }
 
-    timerRef.current = setInterval(() => setRecordingTime(p => p + 1), 1000);
+    timerRef.current = setInterval(() => {
+      setRecordingTime((p) => {
+        const next = p + 1;
+        // [FIX] Honor a stop request that came in before the 1s guard
+        // allowed it, instead of leaving the recording running silently.
+        if (stopRequestedRef.current && next >= 1) {
+          stopRequestedRef.current = false;
+          cameraRef.current?.stopRecording();
+        }
+        return next;
+      });
+    }, 1000);
 
     const pulseLoop = Animated.loop(
       Animated.sequence([
@@ -280,19 +267,19 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     };
   }, [isRecording]);
 
-  // ── Handlers ──────────────────────────────────────────────────────────────
   const startRecording = async () => {
     if (!cameraRef.current || isRecording) return;
     syncPeakRef.current = 50;
+    stopRequestedRef.current = false;
     setIsRecording(true);
     setRecordingTime(0);
     setSyncScore(50);
     setSyncPeak(50);
     try {
-      const data = await cameraRef.current.recordAsync({ maxDuration, quality: '720p' }); // ✅ user-chosen duration + quality
+      const data = await cameraRef.current.recordAsync({ maxDuration, quality: '720p' });
       if (data?.uri) {
-        rawDuetRef.current = data.uri;                                       // keep raw
-        const fxUri = await processRecording(data.uri, selectedFX, fxIntensity); // bake FX
+        rawDuetRef.current = data.uri;
+        const fxUri = await processRecording(data.uri, selectedFX, fxIntensity);
         setRecordedDuet(fxUri);
       }
     } catch (e) { console.error('[DanceChallenge] record error:', e); }
@@ -300,7 +287,16 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   };
 
   const stopRecording = () => {
-    if (cameraRef.current && isRecording && recordingTime >= 1) cameraRef.current.stopRecording();
+    if (!cameraRef.current || !isRecording) return;
+    if (recordingTime >= 1) {
+      cameraRef.current.stopRecording();
+    } else {
+      // [FIX] Previously this did nothing: a stop tap inside the first
+      // second was lost, and the user was stuck recording until
+      // `maxDuration`. Now honored as soon as the running timer interval
+      // reaches 1s (see the setInterval above).
+      stopRequestedRef.current = true;
+    }
   };
 
   const handleRetake = () => {
@@ -312,12 +308,16 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     syncPeakRef.current = 0;
   };
 
-  // 🆕 re-apply a different FX on the results screen, from the raw take
   const reapplyFX = async (key, intensity = fxIntensity) => {
     setSelectedFX(key);
     if (!rawDuetRef.current) return;
-    const fxUri = await processRecording(rawDuetRef.current, key, intensity);
-    setRecordedDuet(fxUri);
+    const requestId = ++fxRequestIdRef.current;
+    try {
+      const fxUri = await processRecording(rawDuetRef.current, key, intensity);
+      if (fxRequestIdRef.current === requestId) setRecordedDuet(fxUri);
+    } catch (e) {
+      console.error('[DanceChallenge] reapplyFX error:', e);
+    }
   };
 
   const cycleLayout = () => {
@@ -328,7 +328,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     setLayoutIdx((layoutIdx + 1) % LAYOUT_MODES.length);
   };
 
-  // ✅ v5.0 — save dance to Camera Roll (TikTok-style)
   const saveToCameraRoll = async () => {
     if (!recordedDuet) return;
     const { status } = await MediaLibrary.requestPermissionsAsync();
@@ -344,11 +343,9 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     }
   };
 
-  // 🆕 duet mode toggles
   const enterDuet = () => setMode('duet');
   const exitDuet  = () => { co.leave(); setMode('solo'); };
 
-  // 🆕 publish: FEED → POST /posts ; PULSE → POST /pulse (both field "image")
   const publishDuet = async () => {
     if (!recordedDuet || posting) return;
     const isPulse  = publishTo === 'pulse';
@@ -363,7 +360,7 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
       if (isPulse) form.append('vibe', 'Happy');
 
       await api.fetchAPI(endpoint, { method: 'POST', body: form });
-      trackEvent('dance_challenge_published', { target: publishTo, syncScore: syncPeak }); // 👈 מודד אחוזי הצלחה ויעד פרסום
+      trackEvent('dance_challenge_published', { target: publishTo, syncScore: syncPeak });
 
       Alert.alert(
         'Posted! 🎉',
@@ -381,25 +378,23 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   const syncBarWidth = syncBarAnim.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
   const syncBarColor = syncScore >= 80 ? '#00F5D4' : syncScore >= 55 ? '#FF9F1C' : '#FF006E';
 
-  // ── Permission states ──────────────────────────────────────────────────────
   if (hasPermission === null || hasAudio === null) return (
-    <View style={styles.loadingScreen}>
+    <View style={[styles.loadingScreen, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <ActivityIndicator size="large" color="#FF006E" />
       <Text style={styles.loadingText}>Setting up dance studio...</Text>
     </View>
   );
   if (!hasPermission || !hasAudio) return (
-    <View style={styles.loadingScreen}>
+    <View style={[styles.loadingScreen, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <Ionicons name="mic-off-outline" size={48} color="#444" />
       <Text style={styles.permText}>Camera & microphone required</Text>
     </View>
   );
 
-  // ── Preview / Results Screen ────────────────────────────────────────────────
   if (recordedDuet) {
     const rating = getRating(syncPeak);
     return (
-      <View style={styles.container}>
+      <View style={[styles.container, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
         <SafeAreaView style={{ flex: 1 }}>
           <Animated.View style={[styles.header, { opacity: headerAnim }]}>
             <TouchableOpacity onPress={handleRetake} style={styles.iconBtn}>
@@ -410,10 +405,10 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
           </Animated.View>
 
           <View style={styles.previewVideoWrap}>
-            <PreviewVideo uri={recordedDuet} /> {/* 👈 שימוש ב-PreviewVideo במקום Video */}
+            <PreviewVideo uri={recordedDuet} />
             <View style={[styles.syncOverlay, { borderColor: `${rating.color}44` }]}>
               <Text style={styles.syncOverlayLabel}>PEAK SYNC</Text>
-              <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{syncPeak}%</Text>
+              <Text style={[styles.syncOverlayValue, { color: rating.color }]}>{`${syncPeak}%`}</Text>
             </View>
             {processing && (
               <View style={styles.fxProcessing}>
@@ -423,7 +418,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
             )}
           </View>
 
-          {/* 🆕 swap the effect on your take without re-recording */}
           <FXPanel
             presets={FX_PRESETS}
             selected={selectedFX}
@@ -432,7 +426,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
             onIntensity={(v) => { setFxIntensity(v); reapplyFX(selectedFX, v); }}
           />
 
-          {/* 🆕 caption */}
           <TextInput
             value={caption}
             onChangeText={setCaption}
@@ -443,7 +436,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
             multiline
           />
 
-          {/* 🆕 publish target */}
           <View style={styles.targetRow}>
             <TouchableOpacity style={[styles.targetChip, publishTo === 'feed' && styles.targetChipOn]} onPress={() => setPublishTo('feed')}>
               <Ionicons name="newspaper-outline" size={15} color={publishTo === 'feed' ? '#fff' : '#9A9AA8'} />
@@ -460,7 +452,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
               <Ionicons name="refresh" size={22} color="#fff" />
               <Text style={styles.btnText}>Retake</Text>
             </TouchableOpacity>
-            {/* ✅ v5.0: Save to Camera Roll */}
             <TouchableOpacity style={styles.saveBtn} onPress={saveToCameraRoll} disabled={posting}>
               <Ionicons name="download-outline" size={20} color="#fff" />
               <Text style={styles.btnText}>Save</Text>
@@ -485,11 +476,9 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
     );
   }
 
-  // ── Recording Screen ───────────────────────────────────────────────────────
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { minHeight: SCREEN_HEIGHT * 0.7 }]}>
       <SafeAreaView style={{ flex: 1 }}>
-        {/* Header */}
         <Animated.View style={[styles.header, { opacity: headerAnim }]}>
           <TouchableOpacity onPress={mode === 'duet' ? exitDuet : onClose} style={styles.iconBtn}>
             <Ionicons name={mode === 'duet' ? 'arrow-back' : 'close'} size={26} color="#fff" />
@@ -514,19 +503,15 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
           }
         </Animated.View>
 
-        {/* Split screen */}
         <Animated.View style={[styles.splitWrap, { transform: [{ scale: layoutAnim }] }]}>
-          {/* Source (YouTube) — memoized + stable, web-safe */}
           <DanceStage height={layout.sourceH} />
 
-          {/* Divider */}
           <View style={styles.splitDivider}>
             <View style={styles.divLine} />
             <View style={styles.divPill}><Text style={styles.divText}>DANCE</Text></View>
             <View style={styles.divLine} />
           </View>
 
-          {/* Bottom segment: SOLO camera OR live duet split */}
           <View style={styles.cameraSegment}>
             {mode === 'solo' && (
               <CameraView style={StyleSheet.absoluteFill} facing="front" mode="video" ref={cameraRef} />
@@ -603,7 +588,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
 
             {mode === 'solo' && <View style={styles.segLabel}><Text style={styles.segLabelText}>YOU</Text></View>}
 
-            {/* Sync HUD — compact transparent pill, top-right, clear of the face */}
             {isRecording && mode === 'solo' && (
               <View style={styles.syncPill} pointerEvents="none">
                 <Text style={styles.syncPillLabel}>SYNC</Text>
@@ -611,12 +595,11 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
                   <Animated.View style={[styles.syncBarFill, { width: syncBarWidth, backgroundColor: syncBarColor }]} />
                 </View>
                 <Animated.Text style={[styles.syncPillValue, { color: syncBarColor, transform: [{ scale: scoreAnim }] }]}>
-                  {syncScore}%
+                  {`${syncScore}%`}
                 </Animated.Text>
               </View>
             )}
 
-            {/* Sync-event toast floats separately near the top */}
             {isRecording && mode === 'solo' && syncEvent && (
               <Animated.Text
                 pointerEvents="none"
@@ -630,9 +613,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
               </Animated.Text>
             )}
 
-            {/* 🆕 v4.0.9 — controls overlay ON the camera (UI only — NOT recorded).
-                recordAsync captures the camera feed, not the RN view tree, so these
-                buttons never appear in the saved duet even while on top of you. */}
             {mode === 'solo' && (
               <>
                 <View style={styles.bottomScrim} pointerEvents="none" />
@@ -646,7 +626,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
                       intensity={fxIntensity}
                       onIntensity={setFxIntensity}
                     />
-                    {/* ✅ v5.0: duration picker */}
                     <View style={styles.durationRow}>
                       <Ionicons name="timer-outline" size={12} color="rgba(255,255,255,0.5)" />
                       {DURATION_OPTIONS.map(opt => (
@@ -681,7 +660,6 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
           </View>
         </Animated.View>
 
-        {/* Footer — only the live-duet "End" control needs flow layout now */}
         {duetLive && (
           <View style={styles.footer}>
             <TouchableOpacity style={styles.leaveBtn} onPress={exitDuet} activeOpacity={0.85}>
@@ -696,11 +674,9 @@ export const DanceChallenge = ({ sheet, onClose, isDark, supabase, currentUser }
   );
 };
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  // 🔧 v4.0 — flex height + square bottom corners (full-bleed friendly)
-  container: { flex: 1, minHeight: SCREEN_HEIGHT * 0.7, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' },
-  loadingScreen: { flex: 1, minHeight: SCREEN_HEIGHT * 0.7, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 },
+  container: { flex: 1, width: '100%', backgroundColor: '#050507', overflow: 'hidden', borderTopLeftRadius: 32, borderTopRightRadius: 32, borderBottomLeftRadius: 0, borderBottomRightRadius: 0, borderWidth: 1, borderColor: '#181A22' },
+  loadingScreen: { flex: 1, width: '100%', backgroundColor: '#050507', justifyContent: 'center', alignItems: 'center', gap: 14 },
   loadingText: { color: '#FF006E', fontSize: 13, fontWeight: '600', letterSpacing: 0.8 },
   permText: { color: '#444', fontSize: 15, marginTop: 12, textAlign: 'center' },
 
@@ -726,7 +702,6 @@ const styles = StyleSheet.create({
   segLabel: { position: 'absolute', top: 10, left: 10, backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 7, zIndex: 5 },
   segLabelText: { color: '#fff', fontSize: 8, fontWeight: '900', letterSpacing: 1.5 },
 
-  // 🆕 duet split + lobby
   duetSplit: { ...StyleSheet.absoluteFillObject, flexDirection: 'row' },
   duetHalf: { flex: 1, height: '100%', backgroundColor: '#000' },
   duetWaiting: { justifyContent: 'center', alignItems: 'center' },
@@ -750,18 +725,15 @@ const styles = StyleSheet.create({
   syncBarBg: { width: 120, height: 4, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, marginTop: 6, overflow: 'hidden' },
   syncBarFill: { height: '100%', borderRadius: 2 },
   syncEvent: { fontSize: 12, fontWeight: '900', marginTop: 6, letterSpacing: 0.5 },
-  // 🆕 v4.0.9 — compact transparent sync pill (top-right) + floating event toast
   syncPill: { position: 'absolute', top: 10, right: 10, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(0,0,0,0.32)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7 },
   syncPillLabel: { color: 'rgba(255,0,110,0.95)', fontSize: 8, fontWeight: '900', letterSpacing: 1.5 },
   syncPillBarBg: { width: 54, height: 5, backgroundColor: 'rgba(255,255,255,0.18)', borderRadius: 3, overflow: 'hidden' },
   syncPillValue: { fontSize: 14, fontWeight: '900', fontVariant: ['tabular-nums'], minWidth: 40, textAlign: 'right' },
   syncEventFloat: { position: 'absolute', top: 46, right: 12, fontSize: 13, fontWeight: '900', letterSpacing: 0.5, textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 4 },
-  // 🆕 v4.0.9 — bottom wash + docked controls over the camera
   bottomScrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, backgroundColor: 'rgba(5,5,7,0.45)' },
   fxOverlay: { position: 'absolute', left: 0, right: 0, bottom: 108 },
   recordDock: { position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center' },
 
-  // 🆕 FX panel
   fxPanel: { paddingTop: 8, paddingBottom: 2 },
   fxRow: { paddingHorizontal: 12, gap: 8 },
   fxChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16, borderWidth: 1, borderColor: '#252730', backgroundColor: 'rgba(255,255,255,0.04)' },
@@ -776,7 +748,6 @@ const styles = StyleSheet.create({
 
   footer: { paddingVertical: 16, alignItems: 'center', gap: 8 },
   recordRing: { width: 86, height: 86, borderRadius: 43, borderWidth: 3, justifyContent: 'center', alignItems: 'center' },
-  // 🔧 v4.0.9 — barely-there fill; white ring marks the button, you stay visible
   recordBtn: { width: 72, height: 72, borderRadius: 36, backgroundColor: 'rgba(255,0,110,0.12)', borderWidth: 2.5, borderColor: 'rgba(255,255,255,0.92)', justifyContent: 'center', alignItems: 'center' },
   recordCore: { width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.85)' },
   recordingActive: { borderRadius: 18, backgroundColor: 'rgba(255,0,80,0.15)', borderColor: '#FF0050' },
@@ -790,7 +761,6 @@ const styles = StyleSheet.create({
   syncOverlayValue: { fontSize: 26, fontWeight: '900' },
   gradeBadge: { fontSize: 15, fontWeight: '900', letterSpacing: 0.3 },
 
-  // 🆕 caption + target
   captionInput: { color: '#fff', fontSize: 14, backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 14, marginHorizontal: 18, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10, minHeight: 44, maxHeight: 90, borderWidth: 1, borderColor: '#252730' },
   targetRow: { flexDirection: 'row', gap: 10, marginHorizontal: 18, marginTop: 10 },
   targetChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: 1, borderColor: '#252730' },
@@ -800,9 +770,7 @@ const styles = StyleSheet.create({
 
   previewFooter: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 16, gap: 8 },
   retakeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 8, borderWidth: 1, borderColor: '#252730' },
-  // ✅ v5.0: save to Camera Roll
   saveBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', paddingVertical: 14, borderRadius: 22, gap: 6, borderWidth: 1, borderColor: '#252730' },
-  // ✅ v5.0: duration picker
   durationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
   durChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: '#252730' },
   durChipOn: { backgroundColor: 'rgba(255,0,110,0.22)', borderColor: '#FF006E' },

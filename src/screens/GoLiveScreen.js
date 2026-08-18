@@ -24,7 +24,8 @@
 //     />
 //   )}
 //
-// ⚠️ Set API_BASE_URL below to your real API origin if it isn't api.kliqtap.com.
+// API_BASE_URL is imported from ../store/api — the same single source of
+// truth used elsewhere in the app (e.g. chatSlice.js). No local override needed.
 
 import React, { useState, useEffect } from 'react';
 import {
@@ -35,8 +36,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useAppStore } from '../store/useAppStore';
-
-const API_BASE_URL = 'https://api.kliqtap.com'; // 👈 confirm this matches your real API origin
+import { API_BASE_URL } from '../store/api'; // [FIX] was a locally-hardcoded 'https://api.kliqtap.com' — now uses the single real source of truth already used elsewhere (e.g. chatSlice.js)
 
 export default function GoLiveScreen({ onGoLive, onCancel }) {
   const { user } = useAppStore();

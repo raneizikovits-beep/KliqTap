@@ -199,8 +199,8 @@ export async function registerPushTokenAfterLogin() {
   }
 
   if (cachedDeviceToken) {
+    tokenRegistered = true; // לפני ה-await, לא אחרי — סוגר את חלון המרוץ
     await registerTokenWithServer(cachedDeviceToken);
-    tokenRegistered = true;
     return cachedDeviceToken;
   }
 
@@ -249,6 +249,11 @@ async function registerTokenWithServer(fcmToken) {
 
 // ─── Bridge listener — שובר את ה-require cycle עם authSlice ───────────────
 // authSlice קורא notificationBridge.emit('auth:login') במקום לייבא ישירות.
-notificationBridge.on('auth:login', async () => {
-  await registerPushTokenAfterLogin();
-});
+// ה-guard יושב על notificationBridge עצמו (מודול אחר) ולא כאן, כי Fast Refresh
+// של הקובץ הזה מריץ מחדש רק את הקוד שבו — flag מקומי כאן היה מתאפס יחד איתו.
+if (!notificationBridge._authLoginBound) {
+  notificationBridge.on('auth:login', async () => {
+    await registerPushTokenAfterLogin();
+  });
+  notificationBridge._authLoginBound = true;
+}

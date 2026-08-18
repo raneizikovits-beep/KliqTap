@@ -267,6 +267,7 @@ export default function ExploreScreen({ navigation, setSecondSheet }) {
         visible={!!likesPostId}
         onClose={() => setLikesPostId(null)}
         isDark={isDark}
+        setSecondSheet={setSecondSheet}
       />
     </View>
   );

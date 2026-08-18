@@ -2,6 +2,14 @@
 // 🌐 Web-only mock for Firebase Analytics
 // מונע את קריסת ה-Metro Bundler בזמן בנייה ל-Web, כי @react-native-firebase לא נתמך בדפדפן.
 // שים לב: EVENTS ו-MARKET_STATS מסונכרנים ידנית מול analytics.js (v2.0) — כל שינוי שם חייב להתעדכן גם כאן.
+//
+// [FIX CRITICAL — Engineering Audit, corrected]: same root cause as before
+// (Metro needs the .web.js dot-extension, not an underscore, to auto-select
+// this file over analytics.js on web builds) — but THIS version carries the
+// real, current content (all EVENTS keys + MARKET_STATS), not the smaller
+// stub an earlier pass in this conversation mistakenly worked from. Nothing
+// below is new — it's copied as-is from the file you just confirmed is the
+// real one, just saved under the extension Metro actually resolves.
 
 export const EVENTS = Object.freeze({
     // Auth

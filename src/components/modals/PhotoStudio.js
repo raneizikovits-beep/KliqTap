@@ -48,6 +48,7 @@ import {
     View, Text, StyleSheet, TouchableOpacity, Image,
     SafeAreaView, ActivityIndicator, useWindowDimensions,
     Animated, ScrollView, PanResponder,
+    Platform, Alert, TextInput
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, Camera } from 'expo-camera';
@@ -219,22 +220,27 @@ export const PhotoStudio = ({ sheet, onClose, isDark }) => {
             if (!photoUrl) throw new Error('Upload returned no URL');
 
             // Step 2 — create post or pulse
+            // [FIX] These were called with an { content, mediaUrls, ... } object,
+            // matching this file's OWN header-comment guess at the store's shape.
+            // The real actions (socialSlice.js) are positional:
+            //   createPost(text, groupId, imageUri, originalPostId)
+            //   createPulse(text, imageUri, vibe)
+            // The object form silently dropped photoUrl entirely -- the whole
+            // object became `text`, and imageUri stayed null/undefined. Every
+            // publish from this screen posted with no photo attached.
+            //
+            // NOT fixed here: `filter` has no home in either real signature --
+            // neither action accepts one. See the note below handlePublish:
+            // the selected filter is currently a pure UI overlay (a tinted
+            // View drawn on top of the live/preview image) and is never baked
+            // into the actual photo pixels before upload, so even a matching
+            // parameter wouldn't yet do anything real without that separately.
             if (publishTarget === 'feed') {
                 if (!createPost) throw new Error('createPost action not found in store');
-                await createPost({
-                    content: trend,
-                    mediaUrls: [photoUrl],
-                    mediaType: 'image',
-                    trend,
-                    ...(selectedFilter.id !== 'none' && { filter: selectedFilter.id }),
-                });
+                await createPost(trend, null, photoUrl, null);
             } else {
                 if (!createPulse) throw new Error('createPulse action not found in store');
-                await createPulse({
-                    media: photoUrl,
-                    mediaType: 'image',
-                    trend,
-                });
+                await createPulse(trend, photoUrl, 'Neutral');
             }
 
             Toast.show({

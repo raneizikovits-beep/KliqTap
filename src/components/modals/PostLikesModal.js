@@ -7,7 +7,6 @@ import {
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { fetchAPI } from '../../store/api';
-import { useAppStore } from '../../store/useAppStore';
 import { brand } from '../../constants/data';
 
 // ─── רכיב אנימציה שורה-אחרי-שורה ──────────────────────────────────────
@@ -65,11 +64,10 @@ const AnimatedRow = ({ item, index, isDark, onUserPress }) => {
 };
 
 // ─── המודאל הראשי ───────────────────────────────────────────────────
-export function PostLikesModal({ postId, visible, onClose, isDark }) {
+export function PostLikesModal({ postId, visible, onClose, isDark, setProfilePeek }) {
     const { height: SCREEN_H } = useWindowDimensions();
     const [likes, setLikes] = useState([]);
     const [loading, setLoading] = useState(false);
-    const fetchProfilePreview = useAppStore(state => state.fetchProfilePreview);
 
     useEffect(() => {
         let cancelled = false;
@@ -103,9 +101,18 @@ export function PostLikesModal({ postId, visible, onClose, isDark }) {
     }, [visible, postId]);
 
     const handleUserPress = (userId) => {
+        // [CORRECTION] The previous fix here used setSecondSheet({source:'Profile',
+        // userId}), based on a comment claiming this is "the same proven pattern
+        // ExploreScreen/ProfileScreen use everywhere else." Having now read the
+        // full SecondSheet router in SheetModals.js, there is NO case for
+        // sheet.source === 'Profile' — that call would have gone nowhere. The
+        // mechanism actually wired to a live "view profile" flow, used 4 times
+        // in SheetModals.js's own navigation handlers, is setProfilePeek({userId}),
+        // which feeds ProfilePeekModal (mounted separately, outside SecondSheet).
+        // Switched to that instead.
         onClose();
-        if (fetchProfilePreview && userId) {
-            fetchProfilePreview(userId);
+        if (setProfilePeek && userId) {
+            setProfilePeek({ userId });
         }
     };
 

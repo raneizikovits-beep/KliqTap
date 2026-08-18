@@ -80,7 +80,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
             accessibilityRole="button"
             accessibilityLabel="Open Radar"
           >
-            <MaterialCommunityIcons name="radar" size={15} color="#fff" />
+            <MaterialCommunityIcons name="radar" size={13} color="#fff" />
             {width > 395 && <Text style={localStyles.radarText}>Live</Text>}
           </TouchableOpacity>
 
@@ -94,7 +94,7 @@ const Header = ({ openSettings, openSearch, openSupport, openRadar, openLeaderbo
           >
             <MaterialCommunityIcons 
               name="crown" 
-              size={20} 
+              size={17} 
               color="#FFD700" 
               style={localStyles.goldCrownGlow} 
             />
@@ -196,9 +196,9 @@ const localStyles = StyleSheet.create({
         justifyContent: 'center', 
         alignItems: 'center' 
     },
-    // ⚡️ כפתור הכתר מורחב
+    // ⚡️ כפתור הכתר מורחב ומוקטן מעט ברוחב
     crownBtn: { 
-        width: 38, 
+        width: 34, 
         height: 36, 
         borderRadius: 8, 
         justifyContent: 'center', 
@@ -209,18 +209,18 @@ const localStyles = StyleSheet.create({
         textShadowRadius: 8,
         textShadowOffset: { width: 0, height: 0 }
     },
-    // ⚡️ כפתור הסטוצים/Sparks מורחב 
+    // ⚡️ כפתור הסטוצים/Sparks מורחב ומוקטן מעט
     matchBtn: { 
         flexDirection: 'row', 
         alignItems: 'center', 
         backgroundColor: '#1C1C1E', 
-        paddingHorizontal: 11, 
+        paddingHorizontal: 9, 
         borderRadius: 8, 
         height: 36, 
         justifyContent: 'center'
     },
     realFireIcon: {
-        fontSize: 13,
+        fontSize: 11,
         marginRight: 2,
         textShadowColor: 'rgba(255, 69, 0, 0.5)', 
         textShadowRadius: 6,
@@ -230,14 +230,14 @@ const localStyles = StyleSheet.create({
         color: '#FF9F0A', 
         fontWeight: '800', 
         marginLeft: 2, 
-        fontSize: 9 
+        fontSize: 8 
     },
-    // ⚡️ כפתור הרדאר/Live מורחב
+    // ⚡️ כפתור הרדאר/Live מורחב ומוקטן מעט
     radarBtn: { 
         flexDirection: 'row', 
         alignItems: 'center', 
         backgroundColor: '#FF2D55', 
-        paddingHorizontal: 11, 
+        paddingHorizontal: 9, 
         borderRadius: 8, 
         height: 36, 
         justifyContent: 'center'
@@ -246,6 +246,6 @@ const localStyles = StyleSheet.create({
         color: '#fff', 
         fontWeight: '800', 
         marginLeft: 4, 
-        fontSize: 9 
+        fontSize: 8 
     }
 });

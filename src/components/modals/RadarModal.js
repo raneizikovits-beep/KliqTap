@@ -4,7 +4,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   View, Text, TouchableOpacity,
-  StyleSheet, ActivityIndicator, Image, Dimensions,
+  StyleSheet, ActivityIndicator, Image,
   Switch, Platform, Animated, Easing, ScrollView, Alert
 } from 'react-native';
 import Slider from '@react-native-community/slider';
@@ -12,6 +12,7 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAppStore } from '../../store/useAppStore';
 import { brand } from '../../constants/data';
 import { fetchAPI } from '../../store/api';
+import { BottomAdBanner } from '../BottomAdBanner';
 
 // ייבוא מפות - Clustering ומפות רגילות
 import MapView, { Marker, UrlTile } from './MapWrapper';
@@ -23,7 +24,6 @@ if (Platform.OS !== 'web') {
 }
 
 const IS_WEB = Platform.OS === 'web';
-const { width: SCREEN_W } = Dimensions.get('window');
 
 // גדלים מאוזנים — נקודות גדולות יותר ומרוחקות מהמרכז
 const RADAR_SIZE = 290; 
@@ -310,6 +310,32 @@ const GlobalMapView = ({ userLocation, globalMapUsers, communities, barangays, i
     return [...u, ...c, ...b];
   }, [globalMapUsers, communities, barangays]);
 
+  // ⭐️ FIX [tap-to-details missing]: receives the postMessage sent by the
+  // marker click handler inside the iframe (see htmlContent's <script>
+  // above) and opens the same InfoPopup the radar view uses, complete
+  // with distance and the Wave-to-message button.
+  useEffect(() => {
+    if (!IS_WEB) return;
+    const handleMapMessage = (event) => {
+      if (!event?.data?.kliqMapMarkerClick || !event.data.id) return;
+      const found = allMapItems.find(
+        (m) => m.id === event.data.id && m._type === event.data.itemType
+      );
+      if (!found) return;
+      const itemLat = found.location?.coordinates?.[1] || found.latitude || found.location?.lat;
+      const itemLng = found.location?.coordinates?.[0] || found.longitude || found.location?.lng;
+      const distance = calculateDistance(
+        userLocation?.latitude,
+        userLocation?.longitude,
+        itemLat,
+        itemLng
+      );
+      onMarkerPress({ ...found, distance_km: distance });
+    };
+    window.addEventListener('message', handleMapMessage);
+    return () => window.removeEventListener('message', handleMapMessage);
+  }, [allMapItems, userLocation, onMarkerPress]);
+
   if (IS_WEB) {
     const markersJson = JSON.stringify(
       allMapItems.slice(0, 300).map(item => {
@@ -364,9 +390,17 @@ const GlobalMapView = ({ userLocation, globalMapUsers, communities, barangays, i
 <div id="map"></div>
 <script>
 var map = L.map('map', {
-  zoomControl: true,
+  zoomControl: false,
   attributionControl: false,
 }).setView([${lat}, ${lng}], ${zoomLevel});
+
+// ⭐️ FIX [zoom '+' hidden behind badge]: the app's own "N spots worldwide"
+// pill sits at top:14/left:14 with zIndex 20, right on top of Leaflet's
+// default top-left zoom control -- the '+' button was fully covered and
+// only a sliver of '-' peeked out. Zoom control is disabled above and
+// re-added here in the bottom-right corner instead, which nothing else
+// on this screen occupies.
+L.control.zoom({ position: 'bottomright' }).addTo(map);
 
 L.tileLayer(
   ${isDark
@@ -376,6 +410,7 @@ L.tileLayer(
 ).addTo(map);
 
 var markers = ${markersJson};
+var markerLayers = [];
 markers.forEach(function(u) {
   if (!u.lat || !u.lng) return;
   var color = u.type === 'barangay' ? '#FCD116' : (u.type === 'group' ? '#FF9F0A' : '${ACCENT}');
@@ -392,10 +427,32 @@ markers.forEach(function(u) {
   } else {
     el.textContent = u.initial;
   }
-  L.marker([u.lat, u.lng], {
+  var marker = L.marker([u.lat, u.lng], {
     icon: L.divIcon({ html: el.outerHTML, className: '', iconSize:[36,36], iconAnchor:[18,18] })
-  }).addTo(map).bindPopup(u.type === 'user' ? '@' + u.name : u.name);
+  }).addTo(map);
+  // ⭐️ FIX [tap-to-details missing]: used to be .bindPopup(name), which
+  // only ever showed Leaflet's own bare-text tooltip. The app has a real
+  // InfoPopup (name + distance + Wave-to-message button) already built
+  // and wired up via the onMarkerPress prop -- it just wasn't reachable
+  // from inside this iframe. postMessage bridges the click out to the
+  // React side (see the message listener in GlobalMapView) so tapping a
+  // marker here now opens the exact same popup the radar view uses.
+  marker.on('click', function() {
+    window.parent.postMessage({ kliqMapMarkerClick: true, id: u.id, itemType: u.type }, '*');
+  });
+  markerLayers.push(marker);
 });
+
+// ⭐️ FIX [world users invisible]: the map used to always setView() on the
+// current user's own location at a fixed zoom, so anyone whose profile
+// pins were spread across other continents were simply off-screen unless
+// you manually panned/zoomed out. fitBounds() reframes the view to
+// actually contain every marker that was returned, so a worldwide spread
+// is visible immediately instead of only whatever happens to be near you.
+if (markerLayers.length > 0) {
+  var group = L.featureGroup(markerLayers);
+  map.fitBounds(group.getBounds().pad(0.25), { maxZoom: 6 });
+}
 </script>
 </body>
 </html>`;
@@ -460,6 +517,7 @@ markers.forEach(function(u) {
       )}
 
       <MapView
+        provider="google" // ⭐️ הוספנו את השורה הזו כדי לכפות שימוש ב-Google Maps
         style={StyleSheet.absoluteFillObject}
         initialRegion={{
           latitude: lat,
@@ -810,12 +868,18 @@ export const RadarModal = ({ onClose, userLocation, setSecondSheet, setGroupModa
 
   const toggleGhostMode = useCallback((val) => updateSetting('ghostMode', val), [updateSetting]);
 
+  // [FIX LOW — Engineering Audit]: catch was empty — if startDirectChat
+  // failed (network error, etc.), the user got zero feedback: the modal
+  // might just sit there with no explanation. Now shows an Alert on
+  // failure; success path (onClose) is unchanged.
   const handleWave = useCallback(async (item) => {
     if (!item?.id) return;
     try {
       await startDirectChat({ id: item.id, name: item.username, username: item.username, avatarUrl: item.avatarUrl });
       if (onClose) onClose();
-    } catch {}
+    } catch (error) {
+      Alert.alert('Could not start chat', 'Please check your connection and try again.');
+    }
   }, [startDirectChat, onClose]);
 
   const handleDotPress = useCallback((item) => {

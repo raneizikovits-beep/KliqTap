@@ -26,16 +26,22 @@
 // All other views (PulseCreationOptionsView, LocationPickerView,
 // GroupInfoPeekView) and ALL styles are preserved 100%.
 //
-// [Dead code note — flagged, not removed per "touch only if needed"]:
-// TOP_CREATORS and its 8 associated styles (leaderboardHeader, creatorsScroll,
-// creatorItem, creatorCircle, firstPlace, rankBadge, rankText, creatorName) are
-// defined but never rendered anywhere in this file. This is very likely the
-// missing other half of the broken LeaderboardModal reference found in
-// SheetModals.js — see that file's audit notes.
+// [FIX] TOP_CREATORS and its 8 associated styles (leaderboardHeader,
+// creatorsScroll, creatorItem, creatorCircle, firstPlace, rankBadge,
+// rankText, creatorName) removed — confirmed dead (never rendered anywhere
+// in this file) AND confirmed superseded: SheetModals.js already imports
+// and wires up the real ./LeaderboardModal component for
+// sheet.source === 'Leaderboard'. This inline mini-leaderboard was the
+// orphaned other half of that old broken reference.
+// [FIX] The changelog below once claimed the `Dimensions.get('window')`
+// module-load snapshot was removed as unused — it wasn't; `width` was still
+// driving `trendHero` and `actionCard`'s static styles. Now actually removed:
+// TrendOptionsView gets its width from useWindowDimensions() instead, applied
+// inline at the trendHero render site.
 
 import React, { useState, useMemo, useCallback } from 'react';
 import { 
-  View, Text, TouchableOpacity, Image, TextInput, Alert, ActivityIndicator, StyleSheet, ImageBackground, Dimensions
+  View, Text, TouchableOpacity, Image, TextInput, Alert, ActivityIndicator, StyleSheet, ImageBackground, useWindowDimensions
 } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler'; // 👈 התיקון הקריטי לגלילה באקספו 52
 import { styles as globalStyles } from '../../constants/styles';
@@ -43,8 +49,6 @@ import { brand } from '../../constants/data';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppStore } from '../../store/useAppStore'; 
 import GroupDetailsSheet from '../GroupDetailsSheet'; 
-
-const { width } = Dimensions.get('window');
 
 const DEMO_COMMENTS = [
     { id: 'c1', user: 'Sarah J.', text: 'This is amazing! 🔥', avatar: 'https://i.pravatar.cc/150?img=5', time: '2m' },
@@ -74,14 +78,6 @@ const TREND_ACTIONS = [
     { id: 'gaming', title: 'Gaming', sub: 'Epic clips 🎮', icon: 'game-controller', color: '#2196F3', bg: '#E3F2FD', action: 'live' },
     { id: 'travel', title: 'Travel', sub: 'Dream spots ✈️', icon: 'airplane', color: '#00BCD4', bg: '#E0F7FA', action: 'photo' },
     { id: 'debate', title: 'Hot Take', sub: 'Debate it 🗣️', icon: 'chatbubbles', color: '#FF5722', bg: '#FBE9E7', action: 'live' },
-];
-
-const TOP_CREATORS = [
-    { name: 'Anna', img: 'https://i.pravatar.cc/150?img=5', rank: '🥇' },
-    { name: 'Josh', img: 'https://i.pravatar.cc/150?img=3', rank: '🥈' },
-    { name: 'Kim', img: 'https://i.pravatar.cc/150?img=9', rank: '🥉' },
-    { name: 'Alex', img: 'https://i.pravatar.cc/150?img=11', rank: '' },
-    { name: 'Sam', img: 'https://i.pravatar.cc/150?img=12', rank: '' },
 ];
 
 // ════════════════════════════════════════════════════════════════
@@ -137,6 +133,11 @@ export const PulseCreationOptionsView = ({ onClose, openVibeCheck, onStartImageU
 export const TrendOptionsView = ({ trendName, onClose, openVibeCheck, openVoiceCall }) => {
     const { userSettings } = useAppStore();
     const isDark = userSettings?.darkMode === true;
+    // [FIX] The file header claims the module-level `Dimensions.get('window')`
+    // snapshot below was removed as unused — it wasn't. `trendHero`'s width
+    // (used here, uncropped by any inline override) still reads the stale
+    // module-load value, same rotation bug already fixed in 8+ sibling files.
+    const { width: winWidth } = useWindowDimensions();
 
     const displayTrend = trendName || "#DailyVibe";
 
@@ -166,7 +167,7 @@ export const TrendOptionsView = ({ trendName, onClose, openVibeCheck, openVoiceC
                     <View style={[localStyles.heroContainer, { marginTop: 5, marginBottom: 10 }]}>
                         <ImageBackground 
                             source={{ uri: 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=800&q=80' }} 
-                            style={[localStyles.trendHero, { height: 110 }]} 
+                            style={[localStyles.trendHero, { width: winWidth - 40, height: 110 }]} 
                             imageStyle={localStyles.heroImageStyle}
                             resizeMode="cover"
                         >
@@ -343,7 +344,7 @@ const normalizeComment = (c) => {
     };
 };
 
-export const CommentsView = ({ postId } = {}) => {
+export const CommentsView = ({ postId, setProfilePeek } = {}) => {
     // [FIX-COMMENTS] Store wiring — selective subscriptions only (no full re-render storms)
     const {
         user,
@@ -351,7 +352,6 @@ export const CommentsView = ({ postId } = {}) => {
         createComment,
         deleteComment,
         editComment,
-        setProfilePeekUser,
         userSettings,
         fetchPosts,
     } = useAppStore((state) => ({
@@ -360,7 +360,6 @@ export const CommentsView = ({ postId } = {}) => {
         createComment: state.createComment,
         deleteComment: state.deleteComment,
         editComment: state.editComment,
-        setProfilePeekUser: state.setProfilePeekUser,
         userSettings: state.userSettings,
         fetchPosts: state.fetchPosts,
     }));
@@ -471,15 +470,19 @@ export const CommentsView = ({ postId } = {}) => {
     const handleUserPress = useCallback(
         (comment) => {
             if (!isRealMode) return;
-            if (setProfilePeekUser && comment.userId) {
-                setProfilePeekUser({
-                    id: comment.userId,
-                    name: comment.username,
-                    avatarUrl: comment.avatar,
-                });
+            // [CORRECTION] Was setSecondSheet({source:'Profile', userId}), based on
+            // a comment claiming this is "the same proven pattern used elsewhere
+            // (ExploreScreen, ProfileScreen, PostLikesModal)." Having now read the
+            // full SecondSheet router in SheetModals.js, there is NO case for
+            // sheet.source === 'Profile' — that call went nowhere, same as the
+            // dead setProfilePeekUser() call it replaced. setProfilePeek({userId})
+            // is the mechanism actually wired live (used 4x in SheetModals.js's
+            // own navigation handlers), feeding ProfilePeekModal directly.
+            if (setProfilePeek && comment.userId) {
+                setProfilePeek({ userId: comment.userId });
             }
         },
-        [isRealMode, setProfilePeekUser]
+        [isRealMode, setProfilePeek]
     );
 
     // [FIX-COMMENTS] Early-return state when in real mode but post isn't loaded yet
@@ -582,7 +585,7 @@ const localStyles = StyleSheet.create({
     // Trend
     trendScroll: { paddingBottom: 80 },
     heroContainer: { width: '100%', alignItems: 'center', marginTop: 10, marginBottom: 15 },
-    trendHero: { width: width - 40, height: 180, justifyContent: 'flex-end', overflow: 'hidden', borderRadius: 20 },
+    trendHero: { height: 180, justifyContent: 'flex-end', overflow: 'hidden', borderRadius: 20 },
     heroImageStyle: { borderRadius: 20 },
     heroOverlay: { backgroundColor: 'rgba(0,0,0,0.4)', padding: 15, width: '100%' },
     heroTitle: { color: '#fff', fontSize: 26, fontWeight: 'bold', textShadowColor: 'rgba(0,0,0,0.5)', textShadowRadius: 10 },
@@ -594,20 +597,12 @@ const localStyles = StyleSheet.create({
     trendTagText: { color: '#555', fontWeight: '600', fontSize: 13 },
     stageTitle: { marginBottom: 15 },
     gridContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
-    actionCard: { width: (width - 55) / 2, padding: 15, borderRadius: 16, marginBottom: 15, alignItems: 'center', elevation: 1, shadowColor: "#000", shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 2 },
+    actionCard: { width: '48%', padding: 15, borderRadius: 16, marginBottom: 15, alignItems: 'center', elevation: 1, shadowColor: "#000", shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 2 },
     iconCircle: { width: 46, height: 46, borderRadius: 23, justifyContent: 'center', alignItems: 'center', marginBottom: 10, shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 3, elevation: 2, backgroundColor: '#fff' },
     actionTitle: { fontWeight: 'bold', fontSize: 15, color: '#333', textAlign: 'center' },
     actionSub: { fontSize: 11, color: '#555', marginTop: 2, textAlign: 'center' },
     sectionContainer: { marginTop: 25 },
-    leaderboardHeader: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, marginBottom: 15 },
     seeAllBtn: { color: brand.blue, fontWeight: 'bold' },
-    creatorsScroll: { paddingHorizontal: 20, gap: 15 },
-    creatorItem: { alignItems: 'center' },
-    creatorCircle: { width: 60, height: 60, borderRadius: 30, overflow: 'visible' },
-    firstPlace: { borderColor: '#FFD700', borderWidth: 2 },
-    rankBadge: { position: 'absolute', bottom: -5, right: -5, backgroundColor: '#fff', borderRadius: 10, width: 20, height: 20, justifyContent: 'center', alignItems: 'center', elevation: 2 },
-    rankText: { fontSize: 10 },
-    creatorName: { fontSize: 12, fontWeight: '600', marginTop: 5 },
     mysteryWrap: { paddingHorizontal: 20, marginTop: 25 },
     mysteryButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#6200EE', padding: 15, borderRadius: 16, shadowColor: "#6200EE", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 5, elevation: 5 },
     mysteryIcon: { marginRight: 10 },
