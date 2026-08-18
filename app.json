@@ -7,7 +7,7 @@
     "icon": "./src/assets/icon.png",
     "userInterfaceStyle": "light",
     "scheme": "kliqtap",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "splash": {
       "image": "./src/assets/blank-splash.png",
       "resizeMode": "contain",
@@ -86,7 +86,6 @@
             "kotlinVersion": "1.9.25",
             "compileSdkVersion": 36,
             "targetSdkVersion": 36,
-            "buildToolsVersion": "36.0.0",
             "usesCleartextTraffic": false
           }
         }
